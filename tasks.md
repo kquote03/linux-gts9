@@ -17,9 +17,9 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 - [-] A1 Research: post-CYD9 advisories — one SM8550 hyp CVE (CVE-2025-21476, no PoC); policy is config not vuln
 - [x] A1 Research: Windows ARM guest stack documented (ready if the firmware gate ever opens)
 - [-] A2 Signed-VM reuse — CLOSED: no VM image partition; PIL signature covers kernel+DTB+ramdisk
-- [~] A3 Unexplored RM surface — hypervisor-core ELF and EL2-exit SMC analysed (absent in hyp/ABL/UEFI); TZ unchecked
-- [~] A4 EL2-exit SMC 0x02000121 — not in hyp SiP table/ABL/UEFI; read-only probe written, UNRUN (tablet asleep)
-- [ ] A5 Guest execution — BLOCKED pending any open route (none found yet)
+- [-] A3 Unexplored RM surface — hypervisor-core ELF + EL2-exit SMC analysed and probed; nothing reachable
+- [-] A4 EL2-exit SMC 0x02000121 — CLOSED: probe run on hardware, available=0 (controls validate the negative)
+- [-] A5 Guest execution — no hardware-accelerated route exists on this firmware (user bars firmware flashing); all avenues closed
 
 ## B. Sleep drain and charging
 - [x] Bundle-script cmdline defaults match deployed cmdline-A; lowpower profile added

@@ -6197,6 +6197,13 @@ independent agents (three web-research, two firmware-forensic). Results:
   issues it — to close the TZ gap when the tablet is reachable. Also noted
   an unexplained devcfg key `hyp_secure_launch_enabled` in `hyp`
   (probably the Windows Secure-Launch path, not a Linux handover).
+  **Built, signed and run on hardware this session** (vermagic matched
+  the running `7.2.0-x716-opt-baseline-dirty #6`): `IS_CALL_AVAILABLE`
+  for `0x02000121` returns **available=0** — the EL2-exit SMC is not
+  implemented. The control pair validates the result (`hyp_assign`
+  0x02000c16 => 1, the unassigned 0x020001ff => 0), so the negative is
+  trustworthy. **TZ gap closed: the EL2-exit route is confirmed dead on
+  this firmware, measured on-device, not inferred.**
 - **Public advisory survey.** Exactly one in-window hypervisor CVE ties
   to SM8550: **CVE-2025-21476** (Sept 2025, HIGH) — memory corruption
   passing parameters to the Trusted VM during the handshake — with **no
@@ -6207,9 +6214,9 @@ independent agents (three web-research, two firmware-forensic). Results:
 
 **Honest VM verdict, within the user's "never flash firmware"
 constraint**: no hardware-accelerated guest route is open on this exact
-`hyp` build. The sole remaining non-destructive hardware check is the
-EL2-exit availability probe; if it returns 0 (expected), every known
-route is closed and the only remaining theoretical path would be
+`hyp` build. The last non-destructive hardware check — the EL2-exit availability
+probe — was run this session and returned 0, so every known route is
+now confirmed closed and the only remaining theoretical path would be
 original memory-corruption vulnerability research against signed TZ/RM
 code (e.g. CVE-2025-21476's class) — a different, long-horizon effort,
 not a porting task. Reported to the user for direction; no TCG/Wine
