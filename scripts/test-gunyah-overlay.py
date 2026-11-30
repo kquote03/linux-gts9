@@ -38,6 +38,32 @@ static int build(void *fdt, const char *target, int cells, int extra) {
  if (extra) fdt_add_subnode(fdt,0,"fragment@9");
  return 0;
 }
+/*
+ * Real X716B firmware (captured via a debugfs-exported live dump, see
+ * docs/porting-log.md) puts a qcom,gunyah-vm self-identification node and a
+ * qcom,gh-watchdog node under /hypervisor alongside the resource manager --
+ * the filter must accept exactly one RM-compatible sibling among others,
+ * not require every /hypervisor child to be RM-compatible.
+ */
+static int build_with_siblings(void *fdt, int rm_count) {
+ int f, o, h, rm; int i;
+ fdt_create_empty_tree(fdt, 4096);
+ f=fdt_add_subnode(fdt, 0, "fragment@0");
+ fdt_setprop_string(fdt,f,"target-path","/");
+ o=fdt_add_subnode(fdt,f,"__overlay__");
+ h=fdt_add_subnode(fdt,o,"hypervisor");
+ fdt_add_subnode(fdt,h,"qcom,gunyah-vm");
+ fdt_add_subnode(fdt,h,"qcom,gh-watchdog");
+ for (i = 0; i < rm_count; i++) {
+  char name[32];
+  snprintf(name, sizeof(name), "resource-manager-rpc@%d", i);
+  rm=fdt_add_subnode(fdt,h,name);
+  fdt_setprop_string(fdt,rm,"compatible","qcom,resource-manager-1-0");
+  fdt32_t irq[6]={cpu_to_fdt32(0),cpu_to_fdt32(17),cpu_to_fdt32(1),cpu_to_fdt32(0),cpu_to_fdt32(18),cpu_to_fdt32(1)};
+  fdt_setprop(fdt,rm,"interrupts",irq,24);
+ }
+ return 0;
+}
 int main(void) {
  char fdt[4096]; int n, len; const fdt32_t *p;
  build(fdt,"/",6,0); ASSERT(!qcom_hyp_keep_rm_fragment(fdt));
@@ -49,6 +75,10 @@ int main(void) {
  build(fdt,"/",5,0); ASSERT(qcom_hyp_keep_rm_fragment(fdt)<0);
  build(fdt,"/",6,1); ASSERT(qcom_hyp_keep_rm_fragment(fdt)<0);
  build(fdt,"/",6,0); gic.phandle=0; ASSERT(qcom_hyp_keep_rm_fragment(fdt)<0);
+ gic.phandle=123;
+ build_with_siblings(fdt,1); ASSERT(!qcom_hyp_keep_rm_fragment(fdt));
+ build_with_siblings(fdt,0); ASSERT(qcom_hyp_keep_rm_fragment(fdt)<0);
+ build_with_siblings(fdt,2); ASSERT(qcom_hyp_keep_rm_fragment(fdt)<0);
  puts("PASS actual Gunyah RM overlay filter"); return 0;
 }
 '''

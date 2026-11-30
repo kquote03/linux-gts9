@@ -91,3 +91,12 @@ __pycache__/
 # location, added Session 9) are both kept — see docs/porting-log.md.
 /buildroot/rootfs-overlay/etc/NetworkManager-system-connection.nmconnection
 /buildroot/rootfs-overlay/etc/NetworkManager-system-connection-guest.nmconnection
+
+# Out-of-tree kernel module build artifacts
+/kernel/modules/*/*.o
+/kernel/modules/*/*.ko
+/kernel/modules/*/*.mod
+/kernel/modules/*/*.mod.c
+/kernel/modules/*/.*.cmd
+/kernel/modules/*/Module.symvers
+/kernel/modules/*/modules.order
