@@ -1,5 +1,11 @@
 [Unit]
 Description=Apply mixer routing/volume the sound card needs for audible output
+# The card only appears once the ADSP is booted, which this port deliberately
+# defers to ~30 s after boot (gts9wifi-wait-sensor-proxy.timer ->
+# hexagonrpcd-adsp-sensorspd -> gts9wifi-adsp-boot).  Hanging this unit off
+# multi-user.target made it poll for the card for ~29 s and held
+# multi-user/graphical.target back the whole time.  sound.target is pulled in
+# by udev when the card registers, so start from there instead.
 After=sound.target
 
 [Service]
@@ -8,4 +14,4 @@ ExecStart=/usr/libexec/gts9wifi-audio-init
 RemainAfterExit=yes
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=sound.target

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Lock before every suspend (power key, idle suspend, cover close) and when
+# the screen blanks on idle.  No grace period: waking always shows the lock
+# screen.  The on-screen keyboard comes from KWin's input method
+# (/etc/xdg/kwinrc [Wayland] InputMethod), which also serves the greeter.
+[Daemon]
+Autolock=true
+LockOnResume=true
+LockGrace=0
+Timeout=5

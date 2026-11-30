@@ -1,0 +1,12 @@
+Units masked here (symlinks to /dev/null) are Plasma autostart entries that
+systemd-xdg-autostart-generator turns into app-<id>@autostart.service. Masking
+in /etc/systemd/user disables them for every user without editing the
+package-owned files in /etc/xdg/autostart.
+
+  discover.notifier   update notifier; also wakes fwupd (~15 s, ~60 MiB)
+  problems.applet     ABRT tray applet (abrtd is preset-disabled)
+  kalendarac          calendar reminders; its only job here was starting
+                      Akonadi (MariaDB + agents) at every login
+  sealertauto         SELinux alert tray applet
+
+Undo for one entry:  sudo rm /etc/systemd/user/app-<id>@autostart.service

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+# Touch-first KWin defaults for the Galaxy Tab S9.  Per-user ~/.config/kwinrc
+# still overrides every key.
+[Wayland]
+# plasma-keyboard as the Wayland input method: shows on text focus by touch,
+# including the lock screen password field.
+InputMethod[$e]=/usr/share/applications/org.kde.plasma.keyboard.desktop
+
+[Input]
+# auto: tablet mode while no external pointer/keyboard is attached.
+TabletMode=auto
+
+[TouchEdges]
+# Swipe in from the left edge opens the application launcher.
+Left=ApplicationLauncher
+
+[Effect-overview]
+# Swipe down from the top edge opens Overview (0 = top edge).
+TouchBorderActivate=0
