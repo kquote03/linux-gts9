@@ -3,6 +3,12 @@
 ---
 version: 1
 algorithms:
+  # Defective (hot/dead) pixel correction in the CPU debayer, patch 0009.
+  # A raw sample more than `threshold` (8-bit scale) outside the range of its
+  # four same-colour neighbours is clamped to that range. 0 disables it.
+  # Untuned first value; see docs/camera-controls.md.
+  - Dpc:
+      threshold: 24
   - BlackLevel:
   - Awb:
       algorithm: grey
