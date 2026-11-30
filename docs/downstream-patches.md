@@ -41,7 +41,7 @@ Rules:
 Applied by `scripts/build-downstream-userland.sh` (Fedora, Debian) or the
 equivalent Nix packages, from `specs/<component>/series`.
 
-### libcamera (`specs/libcamera-x716b/`, pin `62d4bfc45079`, v0.7.2+53; patches 0001-0008)
+### libcamera (`specs/libcamera-x716b/`, pin `62d4bfc45079`, v0.7.2+53; patches 0001-0009)
 
 Built with `--buildtype=release`; meson's default is `debug` (`-O0`), which made
 the CPU software ISP several times slower (rear camera ~3.75 fps at `-O0`,
@@ -57,6 +57,7 @@ the CPU software ISP several times slower (rear camera ~3.75 fps at `-O0`,
 | `0006-software-isp-dont-queue-work-to-a-stopped-worker` | `SoftwareIsp::stop()` calls `ipa_->stop()`, whose synchronous IPC spins a nested event loop; a captured frame arriving there is queued to the just-stopped debayer worker and run by the next `start()` on freed buffers (SIGSEGV; fast rear/front switching). | **A genuine generic bug**, same status as 0005. |
 | `0007-simple-ipa-retrigger-autofocus-on-scene-change` | After locking, the autofocus only rescanned when the focus score dropped, which misses a subject moving away (a lens focused near blurs everything, so the score stays low). Compares the luminance histogram and score with a reference taken after the lock and rescans once a changed scene settles. Thresholds are untuned first guesses; metrics are logged at debug level. | Builds on 0002 and shares its outlook: unlikely upstream. |
 | `0008-simple-ipa-exposure-controls` | The software AGC exposed no controls. Adds `AeEnable`, `ExposureTime`, `AnalogueGain` and `ExposureValue` (manual exposure, and compensation by shifting the AGC's brightness target). Used by `gts9-camera` (`docs/camera-controls.md`). | Newer upstream libcamera moved the software AGC to libipa's shared AGC, which brings its own controls; this patch would be dropped when the pin moves past that. |
+| `0009-software-isp-defective-pixel-correction` | Hot/dead pixels (stock removes them in the Qualcomm ISP's BPC/PDPC blocks). A `Dpc` IPA algorithm reads `threshold` from the tuning file into `DebayerParams`; the CPU debayer clamps each raw sample that lies more than the threshold outside its four same-colour neighbours, while copying lines, before demosaic and statistics. A small per-thread cache of raw lines keeps each source line read once. Enabled in `tuning/hi1337-gts9.yaml` (`threshold: 24`, untuned). Built and unit-tested offline only; see `docs/camera-controls.md`. | Generic and self-contained; upstream could take a version of it (it has no GPU-debayer counterpart yet). Not submitted. |
 
 ### hexagonrpcd (`specs/hexagonrpcd-samsung/`, pin v0.4.0 `23a69640bf10`)
 

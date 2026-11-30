@@ -1,0 +1,499 @@
+Subject: software ISP: dynamic defective pixel correction in the CPU debayer
+
+The HI1337 modules have visible hot and dead pixels. Stock Android removes
+them in the Qualcomm ISP (BPC/PDPC blocks); the software ISP had nothing.
+
+Add a "Dpc" algorithm to the simple IPA. It reads `threshold` (8-bit scale,
+0 or absent = off) from the tuning file and latches it into DebayerParams
+every frame. The CPU debayer then corrects each raw line as it copies it
+into its line buffers: a sample more than `threshold` above the largest (or
+below the smallest) of its four same-colour neighbours (two pixels left and
+right, two lines up and down) is clamped to that neighbour range. Detection
+is purely dynamic; no defect map is needed.
+
+Corrected lines feed both debayering and the statistics, so hot pixels no
+longer inflate the autofocus contrast score either.
+
+The neighbour lines two above and below come from a six-entry per-thread
+cache of raw source lines, so each source line is still read from the
+(possibly uncached) capture buffer once. When enabled, the line copy is
+used even if copy_input_buffer is off. Supported: 8-bit, unpacked 10/12-bit
+and CSI-2 packed 10/12-bit (packed formats correct the MSB bytes, which is
+what the debayer reads). The inner loop is branch-free: four loads, three
+min, three max and two selects per sample. The GPU debayer ignores it.
+
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index 1074720..2572a1f 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -25,6 +25,11 @@ struct DebayerParams {
+ 	float gamma = 1.0;
+ 	float contrastExp = 1.0;
+ 	RGB<double> gains = RGB<double>({ 1.0, 1.0, 1.0 });
++	/*
++	 * Defective pixel correction threshold on the 8-bit (MSB) scale, 0
++	 * disables it. Only the CPU debayer implements it.
++	 */
++	uint8_t dpcThreshold = 0;
+ };
+ 
+ } /* namespace libcamera */
+diff --git a/src/ipa/simple/algorithms/dpc.cpp b/src/ipa/simple/algorithms/dpc.cpp
+new file mode 100644
+index 0000000..6b3b806
+--- /dev/null
++++ b/src/ipa/simple/algorithms/dpc.cpp
+@@ -0,0 +1,57 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Defective pixel correction for the CPU software ISP
++ *
++ * Dynamic detection only: the debayer compares every raw pixel with its four
++ * nearest same-colour neighbours (two pixels left/right, two lines up/down)
++ * and clamps it to their range when it lies more than `threshold` outside
++ * it. Hot and dead pixels are isolated single pixels, so they are replaced;
++ * real image detail is almost always shared by at least one neighbour.
++ *
++ * Tuning file:
++ *
++ *   - Dpc:
++ *       threshold: 24   # 8-bit (MSB) scale, 1-255; 0 or absent disables
++ */
++
++#include "dpc.h"
++
++#include <string>
++
++#include <libcamera/base/log.h>
++
++namespace libcamera {
++
++namespace ipa::soft::algorithms {
++
++LOG_DEFINE_CATEGORY(IPASoftDpc)
++
++int Dpc::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
++{
++	int32_t threshold = tuningData["threshold"].get<int32_t>().value_or(0);
++	if (threshold < 0 || threshold > 255) {
++		LOG(IPASoftDpc, Error)
++			<< "Invalid threshold " << threshold << ", must be 0-255";
++		return -EINVAL;
++	}
++
++	threshold_ = threshold;
++	LOG(IPASoftDpc, Debug)
++		<< "Defective pixel correction "
++		<< (threshold_ ? "threshold " + std::to_string(threshold_) : "disabled");
++	return 0;
++}
++
++void Dpc::prepare([[maybe_unused]] IPAContext &context,
++		  [[maybe_unused]] const uint32_t frame,
++		  [[maybe_unused]] IPAFrameContext &frameContext,
++		  DebayerParams *params)
++{
++	params->dpcThreshold = threshold_;
++}
++
++REGISTER_IPA_ALGORITHM(Dpc, "Dpc")
++
++} /* namespace ipa::soft::algorithms */
++
++} /* namespace libcamera */
+diff --git a/src/ipa/simple/algorithms/dpc.h b/src/ipa/simple/algorithms/dpc.h
+new file mode 100644
+index 0000000..97f8d20
+--- /dev/null
++++ b/src/ipa/simple/algorithms/dpc.h
+@@ -0,0 +1,34 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Defective pixel correction for the CPU software ISP
++ */
++
++#pragma once
++
++#include <stdint.h>
++
++#include "algorithm.h"
++
++namespace libcamera {
++
++namespace ipa::soft::algorithms {
++
++class Dpc : public Algorithm
++{
++public:
++	Dpc() = default;
++	~Dpc() = default;
++
++	int init(IPAContext &context, const ValueNode &tuningData) override;
++	void prepare(IPAContext &context,
++		     const uint32_t frame,
++		     IPAFrameContext &frameContext,
++		     DebayerParams *params) override;
++
++private:
++	uint8_t threshold_ = 0;
++};
++
++} /* namespace ipa::soft::algorithms */
++
++} /* namespace libcamera */
+diff --git a/src/ipa/simple/algorithms/meson.build b/src/ipa/simple/algorithms/meson.build
+index 73c6372..ee7dbd3 100644
+--- a/src/ipa/simple/algorithms/meson.build
++++ b/src/ipa/simple/algorithms/meson.build
+@@ -6,4 +6,5 @@ soft_simple_ipa_algorithms = files([
+     'agc.cpp',
+     'blc.cpp',
+     'ccm.cpp',
++    'dpc.cpp',
+ ])
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index 6c485da..85006ff 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -211,6 +211,7 @@ int IPASoftSimple::init(const IPASettings &settings,
+ 		params_->gamma = 1.0 / algorithms::kDefaultGamma;
+ 		params_->contrastExp = 1.0;
+ 		params_->gains = { { 1.0, 1.0, 1.0 } };
++		params_->dpcThreshold = 0;
+ 		/* combinedMatrix is reset for each frame. */
+ 	}
+ 
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index c6d5d1e..f3d0055 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -12,6 +12,7 @@
+ #include "debayer_cpu.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <stdlib.h>
+ #include <sys/ioctl.h>
+ #include <utility>
+@@ -49,6 +50,8 @@ private:
+ 	void setupInputMemcpy(const uint8_t *linePointers[]);
+ 	void shiftLinePointers(const uint8_t *linePointers[], const uint8_t *src);
+ 	void memcpyNextLine(const uint8_t *linePointers[]);
++	void fillLine(uint8_t *buffer, const uint8_t *line);
++	const uint8_t *rawLine(const uint8_t *line);
+ 	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 
+@@ -64,6 +67,24 @@ private:
+ 	unsigned int lineBufferIndex_;
+ 	std::vector<uint8_t> lineBuffers_[kMaxLineBuffers];
+ 	bool enableInputMemcpy_;
++
++	/*
++	 * Defective pixel correction needs the same-colour lines two above and
++	 * two below the line being copied. Raw source lines are cached here so
++	 * that each one is still read from the (possibly uncached) source
++	 * buffer only once.
++	 */
++	struct RawLine {
++		const uint8_t *src;
++		uint64_t stamp;
++		std::vector<uint8_t> data;
++	};
++	static constexpr unsigned int kRawLines = 6;
++	std::array<RawLine, kRawLines> rawLines_;
++	uint64_t rawStamp_;
++	uintptr_t firstLine_; /* Window column of the first and last frame line */
++	uintptr_t lastLine_;
++	bool dpc_;
+ };
+ 
+ /**
+@@ -76,7 +97,8 @@ DebayerCpuThread::DebayerCpuThread(DebayerCpu *debayer, unsigned int threadIndex
+ 				   bool enableInputMemcpy)
+ 	: Thread("DebayerCpu:" + std::to_string(threadIndex)),
+ 	  debayer_(debayer), threadIndex_(threadIndex),
+-	  enableInputMemcpy_(enableInputMemcpy)
++	  enableInputMemcpy_(enableInputMemcpy), rawStamp_(0),
++	  firstLine_(0), lastLine_(0), dpc_(false)
+ {
+ 	moveToThread(this);
+ }
+@@ -94,7 +116,7 @@ DebayerCpuThread::DebayerCpuThread(DebayerCpu *debayer, unsigned int threadIndex
+  * \param[in] cm The camera manager
+  */
+ DebayerCpu::DebayerCpu(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm)
+-	: Debayer(cm), stats_(std::move(stats))
++	: Debayer(cm), stats_(std::move(stats)), dpcShift_(0), dpcThreshold_(0)
+ {
+ 	/*
+ 	 * Reading from uncached buffers may be very slow.
+@@ -642,6 +664,11 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 	}
+ 
+ 	inputConfig_.stride = inputCfg.stride;
++	inputSize_ = inputCfg.size;
++
++	/* Unpacked 10/12-bit samples sit in 16 bits; packed ones use the MSB byte. */
++	const BayerFormat inputBayer = BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
++	dpcShift_ = inputConfig_.bpp == 16 ? inputBayer.bitDepth - 8 : 0;
+ 
+ 	if (outputCfgs.size() != 1) {
+ 		LOG(Debayer, Error)
+@@ -726,9 +753,12 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+ 	lineBufferLength_ = debayer_->window_.width * inputConfig.bpp / 8 +
+ 			    2 * lineBufferPadding_;
+ 
+-	if (enableInputMemcpy_) {
+-		for (unsigned int i = 0; i <= inputConfig.patternSize.height; i++)
+-			lineBuffers_[i].resize(lineBufferLength_);
++	/* Defective pixel correction may need the line buffers in any mode. */
++	for (unsigned int i = 0; i <= inputConfig.patternSize.height; i++)
++		lineBuffers_[i].resize(lineBufferLength_);
++	for (RawLine &line : rawLines_) {
++		line.src = nullptr;
++		line.data.resize(lineBufferLength_);
+ 	}
+ }
+ 
+@@ -768,13 +798,11 @@ void DebayerCpuThread::setupInputMemcpy(const uint8_t *linePointers[])
+ {
+ 	const unsigned int patternHeight = debayer_->inputConfig_.patternSize.height;
+ 
+-	if (!enableInputMemcpy_)
++	if (!enableInputMemcpy_ && !dpc_)
+ 		return;
+ 
+ 	for (unsigned int i = 0; i < patternHeight; i++) {
+-		memcpy(lineBuffers_[i].data(),
+-		       linePointers[i + 1] - lineBufferPadding_,
+-		       lineBufferLength_);
++		fillLine(lineBuffers_[i].data(), linePointers[i + 1]);
+ 		linePointers[i + 1] = lineBuffers_[i].data() + lineBufferPadding_;
+ 	}
+ 
+@@ -797,17 +825,70 @@ void DebayerCpuThread::memcpyNextLine(const uint8_t *linePointers[])
+ {
+ 	const unsigned int patternHeight = debayer_->inputConfig_.patternSize.height;
+ 
+-	if (!enableInputMemcpy_)
++	if (!enableInputMemcpy_ && !dpc_)
+ 		return;
+ 
+-	memcpy(lineBuffers_[lineBufferIndex_].data(),
+-	       linePointers[patternHeight] - lineBufferPadding_,
+-	       lineBufferLength_);
++	fillLine(lineBuffers_[lineBufferIndex_].data(), linePointers[patternHeight]);
+ 	linePointers[patternHeight] = lineBuffers_[lineBufferIndex_].data() + lineBufferPadding_;
+ 
+ 	lineBufferIndex_ = (lineBufferIndex_ + 1) % (patternHeight + 1);
+ }
+ 
++/*
++ * Return a cached copy of the source line starting at \a line (the window
++ * column), copying it from the source on a miss. Lines are requested in
++ * increasing order with a span of five, so the least recently used of six
++ * entries is never one that is still needed.
++ */
++const uint8_t *DebayerCpuThread::rawLine(const uint8_t *line)
++{
++	RawLine *victim = &rawLines_[0];
++
++	for (RawLine &entry : rawLines_) {
++		if (entry.src == line) {
++			entry.stamp = ++rawStamp_;
++			return entry.data.data() + lineBufferPadding_;
++		}
++		if (entry.stamp < victim->stamp)
++			victim = &entry;
++	}
++
++	memcpy(victim->data.data(), line - lineBufferPadding_, lineBufferLength_);
++	victim->src = line;
++	victim->stamp = ++rawStamp_;
++	return victim->data.data() + lineBufferPadding_;
++}
++
++/*
++ * Copy the source line \a line (pointing at the window column) with its
++ * padding into \a buffer, applying defective pixel correction if enabled.
++ */
++void DebayerCpuThread::fillLine(uint8_t *buffer, const uint8_t *line)
++{
++	if (!dpc_) {
++		memcpy(buffer, line - lineBufferPadding_, lineBufferLength_);
++		return;
++	}
++
++	/*
++	 * Same-colour lines are two lines away. Mirror at the frame edges
++	 * (and fall back to the line itself for frames under three lines).
++	 */
++	const uintptr_t pos = reinterpret_cast<uintptr_t>(line);
++	const uintptr_t step = 2 * static_cast<uintptr_t>(debayer_->inputConfig_.stride);
++	const bool hasUp = pos >= firstLine_ + step;
++	const bool hasDown = pos + step <= lastLine_;
++	const uintptr_t up = hasUp ? pos - step : (hasDown ? pos + step : pos);
++	const uintptr_t down = hasDown ? pos + step : (hasUp ? pos - step : pos);
++
++	const uint8_t *curr = rawLine(line);
++	const uint8_t *above = rawLine(reinterpret_cast<const uint8_t *>(up));
++	const uint8_t *below = rawLine(reinterpret_cast<const uint8_t *>(down));
++
++	memcpy(buffer, curr - lineBufferPadding_, lineBufferLength_);
++	debayer_->dpcLine(buffer + lineBufferPadding_, above, curr, below);
++}
++
+ /**
+  * \brief Process part of the image assigned to this debayer thread
+  * \param[in] frame The frame number
+@@ -817,10 +898,23 @@ void DebayerCpuThread::memcpyNextLine(const uint8_t *linePointers[])
+ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ {
+ 	Rectangle &window = debayer_->window_;
++	const unsigned int column = window.x * debayer_->inputConfig_.bpp / 8;
++
++	dpc_ = debayer_->dpcThreshold_ != 0;
++	if (dpc_) {
++		/* Buffers are reused, so the cache never survives a frame. */
++		for (RawLine &line : rawLines_) {
++			line.src = nullptr;
++			line.stamp = 0;
++		}
++		rawStamp_ = 0;
++		firstLine_ = reinterpret_cast<uintptr_t>(src) + column;
++		lastLine_ = firstLine_ + static_cast<uintptr_t>(debayer_->inputSize_.height - 1) *
++					 debayer_->inputConfig_.stride;
++	}
+ 
+ 	/* Adjust src to top left corner of the window */
+-	src += (window.y + yStart_) * debayer_->inputConfig_.stride +
+-	       window.x * debayer_->inputConfig_.bpp / 8;
++	src += (window.y + yStart_) * debayer_->inputConfig_.stride + column;
+ 	/* Adjust dst for yStart_ */
+ 	dst += yStart_ * debayer_->outputConfig_.stride;
+ 
+@@ -954,6 +1048,92 @@ void DebayerCpuThread::process4(uint32_t frame, const uint8_t *src, uint8_t *dst
+ 	}
+ }
+ 
++namespace {
++
++/*
++ * Clamp \a v to the range of its four same-colour neighbours if it lies more
++ * than \a t outside it. Written without branches; compilers emit min/max and
++ * conditional selects.
++ */
++template<typename T>
++inline T dpcPixel(T v, T l, T r, T u, T d, int t)
++{
++	const int lo = std::min(std::min<int>(l, r), std::min<int>(u, d));
++	const int hi = std::max(std::max<int>(l, r), std::max<int>(u, d));
++	int out = v > hi + t ? hi : v;
++	out = v < lo - t ? lo : out;
++	return static_cast<T>(out);
++}
++
++} /* namespace */
++
++/*
++ * Defective pixel correction of one line. \a curr, \a up and \a down point
++ * at the window column of the current line and the same-colour lines two
++ * above and below; \a curr has lineBufferPadding_ valid bytes on both sides,
++ * which covers the horizontal same-colour neighbours of the outermost pixels.
++ * \a dst holds a copy of \a curr and receives the corrected samples.
++ *
++ * Per pixel this is four loads, three min, three max and two selects (about
++ * 15 instructions on arm64), roughly half of what debayering the pixel costs.
++ */
++void DebayerCpu::dpcLine(uint8_t *dst, const uint8_t *up, const uint8_t *curr,
++			 const uint8_t *down) const
++{
++	const int t = dpcThreshold_;
++	/* Signed: the left neighbours of the first pixels are at negative offsets. */
++	const int width = window_.width;
++
++	switch (inputConfig_.bpp) {
++	case 8:
++		for (int x = 0; x < width; x++)
++			dst[x] = dpcPixel(curr[x], curr[x - 2], curr[x + 2],
++					  up[x], down[x], t);
++		break;
++
++	case 16: {
++		const uint16_t *c = reinterpret_cast<const uint16_t *>(curr);
++		const uint16_t *u = reinterpret_cast<const uint16_t *>(up);
++		const uint16_t *d = reinterpret_cast<const uint16_t *>(down);
++		uint16_t *o = reinterpret_cast<uint16_t *>(dst);
++		const int t16 = t << dpcShift_;
++
++		for (int x = 0; x < width; x++)
++			o[x] = dpcPixel(c[x], c[x - 2], c[x + 2], u[x], d[x], t16);
++		break;
++	}
++
++	case 10:
++		/*
++		 * CSI-2 packed: 4 pixels in 5 bytes, the 5th holding the LSBs.
++		 * Only the MSB bytes (what the debayer reads) are corrected.
++		 * Same-colour neighbours are 2 pixels away, which is 2 or 3
++		 * bytes depending on whether the LSB byte lies in between.
++		 */
++		for (int x = 0; x < width * 5 / 4; x += 5) {
++			dst[x + 0] = dpcPixel(curr[x + 0], curr[x - 3], curr[x + 2],
++					      up[x + 0], down[x + 0], t);
++			dst[x + 1] = dpcPixel(curr[x + 1], curr[x - 2], curr[x + 3],
++					      up[x + 1], down[x + 1], t);
++			dst[x + 2] = dpcPixel(curr[x + 2], curr[x + 0], curr[x + 5],
++					      up[x + 2], down[x + 2], t);
++			dst[x + 3] = dpcPixel(curr[x + 3], curr[x + 1], curr[x + 6],
++					      up[x + 3], down[x + 3], t);
++		}
++		break;
++
++	case 12:
++		/* CSI-2 packed: 2 pixels in 3 bytes, the 3rd holding the LSBs. */
++		for (int x = 0; x < width * 3 / 2; x += 3) {
++			dst[x + 0] = dpcPixel(curr[x + 0], curr[x - 3], curr[x + 3],
++					      up[x + 0], down[x + 0], t);
++			dst[x + 1] = dpcPixel(curr[x + 1], curr[x - 2], curr[x + 4],
++					      up[x + 1], down[x + 1], t);
++		}
++		break;
++	}
++}
++
+ void DebayerCpu::updateGammaTable(const DebayerParams &params)
+ {
+ 	const float gamma = params.gamma;
+@@ -1051,6 +1231,7 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 	dmaSyncBegin(dmaSyncers, input, output);
+ 
+ 	updateLookupTables(params);
++	dpcThreshold_ = params.dpcThreshold;
+ 
+ 	/* Copy metadata from the input buffer */
+ 	FrameMetadata &metadata = output->_d()->metadata();
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 2c88c9e..26b7115 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -127,6 +127,8 @@ private:
+ 				bool ccmEnabled);
+ 	void updateGammaTable(const DebayerParams &params);
+ 	void updateLookupTables(const DebayerParams &params);
++	void dpcLine(uint8_t *dst, const uint8_t *up, const uint8_t *curr,
++		     const uint8_t *down) const;
+ 
+ 	static constexpr unsigned int kRGBLookupSize = 256;
+ 	static constexpr unsigned int kGammaLookupSize = 1024;
+@@ -155,6 +157,9 @@ private:
+ 	Rectangle window_;
+ 	std::unique_ptr<SwStatsCpu> stats_;
+ 	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
++	Size inputSize_;
++	unsigned int dpcShift_; /* 8-bit threshold to sample scale, unpacked formats */
++	unsigned int dpcThreshold_; /* Latched per frame, 0 = disabled */
+ 
+ 	static constexpr unsigned int kMinThreads = 1;
+ 	static constexpr unsigned int kMaxThreads = 8;

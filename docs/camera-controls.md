@@ -94,7 +94,51 @@ a second at 30 fps.
 - Manual focus only changes the lens position. Which numbers suit near or far
   subjects has not been characterised on this lens; try a few positions with a
   real subject (the SM-X710 port measured a plateau around 307-409 for a close,
-  textured subject, not verified here).
+  textured subject, not verified here). The module EEPROM holds Samsung's
+  factory AF calibration (near/macro and far/infinity codes);
+  `scripts/dump-camera-eeprom.py` prints it once the EEPROM is readable.
+
+**When the lens moves** (kernel driver `kernel/drivers/dw9808_vcm.c`). The
+lens only moves on a focus write *while the rear sensor streams* (the lens
+shares the sensor's `rear_cam_vio` rail and only has power then). Opening or
+enumerating the camera (WirePlumber at login, `cam -l`, `gts9-camera list`)
+never moves it, and nothing writes the focus at boot any more (the old
+`62-gts9-rear-camera-focus.rules` udev rule, which caused a click on every
+boot, is gone). A write while the camera is idle is only remembered and is
+applied by the next write while streaming. The first write of a stream lifts
+the lens off its rest stop with Samsung's own init sequence and lift-off codes,
+then moves to the target in small steps with the chip's ring damping on. When
+the stream stops (or the last user closes the lens device), the lens is parked
+with the chip's hardware soft landing (software ramp-down if that fails). With
+autofocus in its default continuous mode, the scan makes the first write. With
+autofocus off and no manual position written, the lens stays at rest (its
+power-off position). `focus_absolute` reads back the last requested value
+(default 384), not a measured position.
+
+**Defective pixels** (patch 0009). Hot and dead pixels are removed in the
+software debayer before demosaicing and before the statistics (so they no
+longer disturb the autofocus score): a raw sample more than `threshold` above
+the brightest, or below the darkest, of its four same-colour neighbours (two
+pixels left/right, two lines up/down) is clamped to that range. Configured in
+the tuning file `specs/libcamera-x716b/tuning/hi1337-gts9.yaml`
+(installed as `/usr/share/libcamera/ipa/simple/hi1337-gts9.yaml`):
+
+```yaml
+  - Dpc:
+      threshold: 24   # 8-bit scale; 0 (or removing the entry) turns it off
+```
+
+Lower values remove fainter defects but start to flatten real single-pixel
+detail and fine noise; higher values keep more detail and miss weak hot pixels.
+24 is an untuned first value. It costs CPU: about 15 extra instructions per raw
+pixel (estimated, not measured), roughly half again of what debayering costs.
+If the frame rate drops, raise the debayer thread count (default 2) in
+`/etc/libcamera/configuration.yaml` (`configuration:` → `software_isp:` →
+`threads: 4`) or set the threshold to 0. libcamera's built-in debayer timing
+(`software_isp.measure`, logged by the `Benchmark` category) gives the
+before/after cost per frame.
+A dark-frame before/after comparison has not been made yet: cover the lens,
+capture with `threshold: 0` and `threshold: 24`, and count bright outliers.
 
 **Exposure** (patch 0008). The sensor is driven by an automatic exposure loop
 that steers the average brightness to a target.
@@ -181,8 +225,9 @@ gts9-camera ──v4l2-ctl focus_absolute──▶ lens sub-device (manual focus
   `dw9808-vcm`), the same node autofocus uses. The tool sets manual mode first so
   the autofocus does not fight the write.
 - The libcamera side of this is `specs/libcamera-x716b/patches/0002`
-  (autofocus), `0007` (scene-change re-trigger) and `0008` (exposure controls);
-  see `docs/downstream-patches.md`.
+  (autofocus), `0007` (scene-change re-trigger), `0008` (exposure controls)
+  and `0009` (defective pixel correction, tuning-file only, no control); see
+  `docs/downstream-patches.md`.
 
 ## Setting controls by hand, and adding new ones
 
@@ -232,6 +277,7 @@ journalctl --user -u wireplumber -f | grep -E 'AF |exposureMSV'
 | The command succeeds but nothing changes | Wrong value type, or the stream restarted (settings reset each stream; see above). Check `journalctl --user -u wireplumber` for `Invalid argument`, and use `status` to see the real exposure/lens. |
 | The front camera will not start while the rear is open | They share one image path; close the other application (a background Snapshot holds the rear camera). |
 | Focus jumps back after `focus rear 300` | Autofocus was still active when the lens moved, or the stream restarted; enable the settings service. |
+| `focus rear 300` does nothing | The camera was not streaming: the lens has no power then, so the value is only remembered and applied by the next focus write during a stream. |
 | Manual exposure looks unchanged | Auto exposure is on; `exposure rear <µs>` turns it off, but a later `exposure rear auto` or a stream restart turns it back on. Confirm with `status`. |
 | A very bright or dark scene barely reacts to `ev` | The effect saturates: the exposure target is limited to the histogram's range. |
 
@@ -252,6 +298,13 @@ libcamera plugin:
   0/16/48/112/240 for 1/2/4/8/16x).
 - The settings daemon re-applied a setting after the stream was stopped and
   restarted; without it the setting was lost.
+
+Not tested at all (code written 2026-11-30, not yet run on the tablet): the
+lens power-up/soft-landing rewrite, the absence of the boot click, the rear
+EEPROM node and `scripts/dump-camera-eeprom.py` against real data, and
+defective pixel correction (patch 0009 builds and its per-format neighbour
+logic passed an offline unit test; image quality and frame-rate cost are
+unmeasured).
 
 Not tested: the front camera's controls beyond `list`/`controls`, `wb off` on a
 scene with changing light, long-running use of the daemon, and how autofocus
