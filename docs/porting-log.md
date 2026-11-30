@@ -6133,3 +6133,174 @@ Tablet state left: kernel #6 `boot`, cmdline-A `vendor_boot`, `x716_ramoops`
 loaded at boot, suspend-debug tmpfiles rule removed. `iio-sensor-proxy` and
 `gts9wifi-wait-sensor-proxy` fail at boot ("SSC did not recover after
 resume"); the same message is in the 2026-10-02 journal, before this work.
+
+## Session 30 — 2026-11-30 — Battery/sleep, performance, camera, convenience, and a fresh full-court press on virtualization (orchestrated, source-complete, hardware validation pending)
+
+Fable orchestrator + Opus subagents, autonomous. Goal set by the user:
+most effort on a **hardware-accelerated Windows ARM VM**; plus suspend
+drain, slow 0->20% charging, Fedora freezes/hangs, the camera boot click
+and dead pixels, and "pick up and use" convenience (power button =
+lock+sleep, easy unlock). User decisions this session: **autologin at
+boot + numeric PIN on wake**; **never flash newer Samsung firmware**
+(OEM/bootloader unlock was removed upstream and is irreversible — so the
+one theoretical "newer hyp with unprotected-VM support" route is off the
+table by the user's own constraint); user data on the device is not
+essential. Full plan and live tracker: `tasks.md`.
+
+**Live device baseline captured first** (ssh `x716b@172.16.42.1`, kernel
+`7.2.0-x716-opt-baseline #6`, root `/dev/sda34`, Fedora 44 **KDE Plasma
+6.8** via `plasmalogin`/`kwin_wayland` — the repo builds GNOME only, so
+Plasma was hand-installed; the GNOME dconf power policy does not apply
+to it). 6.6 GiB RAM, zram 6.5G `lzo-rle` nearly full, a 9G swapfile,
+`vm.swappiness=1` set by hand on the tablet (not in the repo); baloo/
+akonadi/discover/abrt running; no oomd policy. `qcom_stats` aosd/cxsd/ddr
+still 0 after 7.5 h of suspend. `/dev/kvm` absent; `/dev/gunyah` present.
+
+### Virtualization (priority) — every avenue re-checked from scratch; all closed on this firmware except one unrun non-destructive probe
+
+Deliberately ignored the prior "closed" verdict and re-attacked with five
+independent agents (three web-research, two firmware-forensic). Results:
+
+- **Prior-art sweep (verified sources).** No SM8550 (or SM8475) device
+  anywhere has run an unsigned Gunyah guest, obtained EL2, or replaced
+  the hypervisor. Qualcomm's own developer forum states Snapdragon
+  supports **protected VMs only** up to 8 Elite Gen 5 (firmware
+  limitation). Working owner-VM lineages (DroidVM, lyc8503's Windows-11-
+  ARM-on-crosvm) are all **SM8650+**; DroidVM's own floor is SM8650.
+  `slbounce`/Secure-Launch EL2 takeover is **WoA-laptop-only** (SD8G2's
+  Gunyah lacks the secure-launch SMC — quic/gunyah-hypervisor#24, on a
+  rooted Tab S9 Ultra). The `dd` "erase `uh`" trick is **Exynos-only**.
+  Mu-Silicium's SM8550 UEFI runs *under* Gunyah and boots neither EL2
+  nor Windows. KVM-on-Gunyah (Manaouil RFC, Apr 2025) runs KVM at EL1
+  delegating to the RM and still needs the `0x5600003x` RPCs this
+  firmware doesn't implement.
+- **Reuse a vendor-signed VM — NO-GO (new, decisive).** No `vm-bootsys`/
+  `trustedvm`/`cpusys_vm`/`pvmfw` partition exists on the device; a full
+  `strings` scan of `apnhlos` found no VM images staged. Stock
+  `gh_secure_vm_loader` uses `GH_VM_AUTH_PIL_ELF` with
+  `dtb_offset=0/dtb_size=0`: kernel-entry, **DTB and ramdisk are all
+  hashed PIL program segments under one `qcom,vm-signing-authority`
+  signature** (read directly from `pil_image.c` strings in the extracted
+  RM ELF). No unauthenticated component to ride; the Samsung board DT
+  doesn't even instantiate the loaders.
+- **U-Boot EL2-exit SMC (`CONFIG_QCOM_EL2_GUNYAH_EXIT_SUPPORT`) — almost
+  certainly absent, one check left.** The call is SiP SMC `0x02000121`
+  (w1=0x23, w4=1), used on the Radxa Dragon Q6A to make Gunyah hand EL2
+  back. Static analysis of **this device's own** `hyp`: `0x02000121` is
+  **not** in the hypervisor's 44-entry SiP table (vaddr 0x219000-0x219420,
+  dispatcher at 0xe0c8), **not** in any of the 106 UEFI drivers (incl.
+  `EnvDxe`, the driver Radxa modified), and **not** in ABL
+  (`LinuxLoader.efi`). Unknown SiP IDs fall through to TrustZone, which
+  stores IDs indirectly and can't be settled statically. Wrote a
+  **read-only** probe, `kernel/modules/gunyah-el2-exit-probe`, that only
+  queries `IS_CALL_AVAILABLE` (0x02000601) for 0x02000121 and NEVER
+  issues it — to close the TZ gap when the tablet is reachable. Also noted
+  an unexplained devcfg key `hyp_secure_launch_enabled` in `hyp`
+  (probably the Windows Secure-Launch path, not a Linux handover).
+- **Public advisory survey.** Exactly one in-window hypervisor CVE ties
+  to SM8550: **CVE-2025-21476** (Sept 2025, HIGH) — memory corruption
+  passing parameters to the Trusted VM during the handshake — with **no
+  public write-up or PoC**. No Samsung-authored Gunyah SVE; no public CVE
+  or research describes or circumvents Gunyah's owner-VM admission
+  policy. The policy is an OEM firmware configuration choice, not a
+  patched vulnerability.
+
+**Honest VM verdict, within the user's "never flash firmware"
+constraint**: no hardware-accelerated guest route is open on this exact
+`hyp` build. The sole remaining non-destructive hardware check is the
+EL2-exit availability probe; if it returns 0 (expected), every known
+route is closed and the only remaining theoretical path would be
+original memory-corruption vulnerability research against signed TZ/RM
+code (e.g. CVE-2025-21476's class) — a different, long-horizon effort,
+not a porting task. Reported to the user for direction; no TCG/Wine
+fallback was set up, per their instruction.
+
+### Battery / sleep / charging (source-complete, needs a flash)
+
+Kernel/DTS changes (code-reviewed, compile-checked, **not yet flashed**):
+disable `&crypto` (QCE's never-dropped ALWAYS-tag `ebi` vote holds DDR
+out of self-refresh; ARMv8 CE drivers and the separate ICE block cover
+its users); touch-controller PM callbacks to kill the resume-time
+`geni_i2c -13` burst; a PCIe suspend-state diagnostic patch; a
+`CMDLINE_PROFILE=lowpower` that drops `clk_ignore_unused`/
+`regulator_ignore_unused`/`earlycon` for sleep testing (default cmdline
+now matches the deployed cmdline-A). Charging: `input_disable` debug
+sysfs (battery-only drain with a cable attached), charger-watchdog
+servicing (an unfed watchdog armed before Linux silently caps input at
+500 mA — a real slow-charge hypothesis), AICL armed at 4.5 V, and the
+direct-charge pump entry gate relaxed to stock (3.4 V, no 5% floor).
+Corrections to earlier assumptions: `898000.serial` is the **Bluetooth**
+UART, not a debug console; fuel-gauge `capacity_max`=1000 is 1:1 so it
+does not stretch 0-20%; a new lead is that `xo.lvl` is never written
+across suspend (a prepared XO clock would block AOSD/CXSD). Test matrix
+in the agent's report / `tasks.md`.
+
+### Performance / freezes (applied live + overlay)
+
+Root cause is memory pressure. Shipped and applied live: zram `zstd` at
+1.5x RAM, `sysctl` swappiness 150 / page-cluster 0 / watermark tuning
+(removed the hand-set `swappiness=1`, backup in
+`/root/gts9-perf-backup-20261130/`), a `systemd-oomd` user-slice policy,
+and a service trim (baloo/akonadi/discover/abrt/plocate/fwupd/
+NM-wait-online). MGLRU `min_ttl_ms` left at 0 (300/1000 ms OOM-killed a
+process with >5 GiB swap free in testing). Boot 45.7 s -> 22.1 s
+(graphical.target 34.9 -> 20.1 s); a 2.5 GiB allocation under load went
+13-33 s -> 6 s with the 99th-pct stall 181-489 ms -> 44-74 ms (before =
+real 11 h session, after = fresh session + synthetic load; re-measure
+after a clean reboot). Data: `out/perf-20261130/`.
+
+### Camera (source-complete, needs a flash)
+
+Boot click = the rear DW9808 focus VCM. Removed the udev rule that
+opened the lens at boot and rewrote `dw9808_vcm.c` so the lens moves only
+on a focus write while the sensor streams (open/probe/enumerate no longer
+touch it); power-up uses the stock init codes with the chip's damping,
+power-down the stock hardware soft-landing (0x0A/0x0C/0x0B). Dead pixels:
+added a defective-pixel-correction stage to the libcamera software ISP
+(patch 0009, before demosaic, tuning-gated) and `scripts/
+dump-camera-eeprom.py` + a read-only rear EEPROM node `eeprom@58`
+(`atmel,24c256`) to read the Samsung calibration map. Driver and full
+libcamera series build; DPC passes an ASan offline test. Click-gone,
+soft-landing, EEPROM contents and image quality unverified (no flash).
+
+### Convenience (applied live, one check pending)
+
+New `rootfs/overlay-kde/`: power button = sleep + lock-on-resume
+(PowerDevil, with logind `HandlePowerKey=suspend` as the greeter/TTY
+fallback), idle policy (battery blank 60 s / suspend 5 min, AC no
+suspend), `plasmalogin` autologin into Plasma Wayland, touch env, baloo
+off. `scripts/push-overlay.sh` pushes overlays to a live tablet.
+Verified live: autologin lands on the Wayland desktop; an injected
+KEY_POWER suspended the tablet. **Unverified**: that it returns *locked*
+after suspend, and the lock-screen on-screen keypad. **PIN not set** —
+the account password doubles as the sudo/SSH password, so the user must
+run `sudo passwd x716b` with a numeric PIN themselves. Hall sensor added
+as `SW_LID` on gpio107 (needs the flash). Auto-rotate still broken:
+root-caused to the SSC QMI service never publishing (`hexagonrpcd`
+"Unsupported method: 24", missing `/vendor/etc/sensors/sns_reg_config`)
+*and* Fedora's stock `iio-sensor-proxy` 3.8 shipping instead of the
+`libssc` build — the KDE build branch now rebuilds the `libssc` version.
+
+### Incident (contained, no data loss)
+
+A test-harness string-interpolation bug in the UX agent pasted
+`build-fedora-rootfs.sh`'s text into a root shell twice; backtick'd
+commands in its header comments ran, so `podman` pulled
+`fedora:44` and made two failed containers before the script stopped at
+its subuid check (exit 1, before any `dnf`/`mkdir`/`rm`). The agent
+removed both containers and the image; `podman ps -a`/`images` are empty.
+No partitions, firmware or user data were touched.
+
+### State left / blockers
+
+The tablet **suspended during the power-key test and its USB gadget link
+did not return on resume** (the known USB-drops-in-suspend limitation,
+no wake-on-USB); Wi-Fi is also down in deep sleep, so it is unreachable
+until the **side key is pressed**. Everything source-side (kernel,
+camera, charging, hall, probe) is committed and build-checked but
+**awaits a flash + the pre-flash backup checklist in
+`docs/boot-strategy.md`**; the live perf/KDE overlay changes await a
+reboot to confirm. Commits this session (branched, merged `--no-ff` to
+`main`, pushed per `AGENTS.md`): session records + `tasks.md`;
+`feature/perf-and-kde-ux`; `feature/camera-softlanding-and-dpc`;
+`feature/sleep-charging-and-hall`; `research/gunyah-el2-exit-probe`.
