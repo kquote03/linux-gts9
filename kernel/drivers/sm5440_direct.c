@@ -634,11 +634,18 @@ static bool sm5440_eligible(struct sm5440_direct *sm)
 	 * brick every 30 s, forever.
 	 */
 	/* The user's fast_charge switch (sm5714-battery sysfs) turns the pump off. */
+	/*
+	 * Entry floor matches stock sec-direct-charger: charger,dchg_min_vbat
+	 * = 3400 mV and no SOC floor (gts9_eur_openx_w00_r04.dts).  This
+	 * driver used to also require SOC >= 5 % and 3.5 V, which left a
+	 * near-empty pack on the switching charger for its first minutes;
+	 * the same 3400 mV floor is re-checked in sm5440_start().
+	 */
 	return online > 0 && sm5714_battery_fast_charge_enabled() &&
 	       sm5440_pps_source(sm) &&
-	       capacity >= 5 && capacity < 90 &&
+	       capacity >= 0 && capacity < 90 &&
 	       temp >= 100 && temp < 420 &&
-	       voltage >= 3500000 && voltage < 4350000;
+	       voltage >= SM5440_DCHG_MIN_VBAT_MV * 1000 && voltage < 4350000;
 }
 
 static void sm5440_work(struct work_struct *work)

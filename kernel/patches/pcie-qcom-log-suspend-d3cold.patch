@@ -1,0 +1,63 @@
+X716 sleep drain: log whether pcie-qcom reached D3cold in system suspend
+
+docs/porting-log.md (Session 28 addendum) suspects 1c00000.pcie of holding a
+DDR (MC0/SH0) sleep vote: qcom_pcie_suspend_noirq() keeps a 1 kBps MEM vote
+and the CPU path while the link stays up.  Mainline v7.2 already powers the
+link down (PME_Turn_Off -> L2, controller deinit, pwrctrl off, ICC votes
+dropped) when pci_host_common_d3cold_possible() allows it, and ath11k's
+default (non-WoW) PM policy already powers the WLAN firmware down in
+suspend_late and back up in resume_early.  So whether the vote stays is a
+runtime question; this patch only logs the answer (and the blocking function
+and its power state when the link is kept), once per suspend.
+
+Diagnostic only, no behaviour change.  Drop once the answer is known.
+
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -2156,6 +2156,30 @@
+ 	return ret;
+ }
+ 
++/*
++ * X716 sleep-drain diagnostic: report, once per system suspend, whether
++ * dw_pcie_suspend_noirq() took the link to L2 and powered the controller
++ * down (D3cold path, all ICC votes dropped) or kept it up -- and if kept,
++ * which function blocked it.  pci_host_common_d3cold_possible() only
++ * allows D3cold when every bound function is in D3hot and every
++ * wakeup-enabled one can signal PME from D3cold.
++ */
++static int qcom_pcie_log_d3cold_blocker(struct pci_dev *pdev, void *data)
++{
++	struct device *dev = data;
++
++	if (!pdev->dev.driver && !pci_is_enabled(pdev))
++		return 0;
++
++	dev_info(dev, "suspend: %s (%s) in %s%s%s\n", pci_name(pdev),
++		 pdev->dev.driver ? pdev->dev.driver->name : "no driver",
++		 pci_power_name(pdev->current_state),
++		 device_may_wakeup(&pdev->dev) ? ", wakeup enabled" : "",
++		 device_may_wakeup(&pdev->dev) &&
++		 !pci_pme_capable(pdev, PCI_D3cold) ? " (no PME from D3cold)" : "");
++	return 0;
++}
++
+ static int qcom_pcie_suspend_noirq(struct device *dev)
+ {
+ 	struct qcom_pcie *pcie;
+@@ -2170,6 +2194,15 @@
+ 		return ret;
+ 
+ 	if (pcie->pci->suspended) {
++		dev_info(dev, "suspend: link down, controller off (D3cold)\n");
++	} else {
++		dev_info(dev, "suspend: link kept up, MEM vote stays at 1 kBps\n");
++		if (pcie->pci->pp.bridge && pcie->pci->pp.bridge->bus)
++			pci_walk_bus(pcie->pci->pp.bridge->bus,
++				     qcom_pcie_log_d3cold_blocker, dev);
++	}
++
++	if (pcie->pci->suspended) {
+ 		ret = icc_disable(pcie->icc_mem);
+ 		if (ret)
+ 			dev_err(dev, "Failed to disable PCIe-MEM interconnect path: %d\n", ret);

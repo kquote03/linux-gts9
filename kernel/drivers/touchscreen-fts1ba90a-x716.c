@@ -25,8 +25,8 @@
  * already on the chip; all of fts_sec.c (factory/sysfs/production-test
  * commands); TCLM calibration; gesture/AOD/sponge commands; DeX mode;
  * secure-touch (TUI); vbus notifier; and suspend/resume power-down (the
- * touch rail is left powered across suspend for now -- a later addition via
- * SET_SYSTEM_SLEEP_PM_OPS if that ever matters for battery life).
+ * touch rails stay powered across suspend; system sleep only stops the scan
+ * and masks the interrupt -- see fts1ba90a_suspend()).
  *
  * Also different from the downstream driver on purpose: a chip-ID mismatch
  * after power-on is treated as a hard probe failure here. The downstream
@@ -94,6 +94,8 @@
  * (fts_ts.h:211,215).
  */
 #define FTS1BA90A_SCAN_MODE_ON		0x01
+#define FTS1BA90A_SCAN_MODE_OFF		0x00	/* FTS_SCAN_MODE_SCAN_OFF, fts_ts.h:210 */
+#define FTS1BA90A_CLEAR_ALL_EVENT	0x62	/* FTS_CMD_CLEAR_ALL_EVENT, fts_ts.h:130 */
 
 #define FTS1BA90A_READY_TIMEOUT_MS	3000	/* ~ FTS_RETRY_COUNT*15 polls
 						 * of 20ms, fts_ts.h:263 */
@@ -506,6 +508,69 @@ static void fts1ba90a_remove(struct i2c_client *client)
 	fts1ba90a_power_off(ts);
 }
 
+/*
+ * System sleep.  Without these callbacks the level-low interrupt stayed
+ * unmasked across suspend: the moment the IRQ core re-enabled it in the
+ * noirq resume phase, the threaded handler ran against i2c4 (a90000) while
+ * that GENI controller still had runtime PM disabled, which is the burst of
+ * "geni_i2c a90000.i2c: error turning SE resources:-13" logged on every
+ * resume (docs/porting-log.md, Session 28).  Each failed read left the
+ * event FIFO undrained, so the line stayed low and the handler re-ran.
+ *
+ * .suspend runs before the parent adapter's suspend and .resume after its
+ * resume (children suspend first, resume last), so the bus is usable in
+ * both.  The scan is stopped as the stock driver's fts_set_scanmode(
+ * FTS_SCAN_MODE_SCAN_OFF) does, so the controller stops sensing (and
+ * raising the line) while the SoC sleeps.  The rails are not cut: a full
+ * power-down needs the ~3 s ready handshake on resume.  Touch is not a
+ * wakeup source here, as before.
+ */
+static int fts1ba90a_suspend(struct device *dev)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+	u8 scan_off[3] = { 0xa0, 0x00, FTS1BA90A_SCAN_MODE_OFF };
+	int ret;
+
+	disable_irq(ts->client->irq);
+
+	mutex_lock(&ts->lock);
+	ret = fts1ba90a_write(ts->client, scan_off, sizeof(scan_off));
+	mutex_unlock(&ts->lock);
+	if (ret)
+		dev_warn(dev, "cannot stop scanning for suspend: %d\n", ret);
+
+	/*
+	 * Release whatever was down when the scan stopped: an empty frame
+	 * drops every slot (INPUT_MT_DROP_UNUSED).
+	 */
+	input_mt_sync_frame(ts->input);
+	input_sync(ts->input);
+
+	return 0;
+}
+
+static int fts1ba90a_resume(struct device *dev)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+	u8 clear = FTS1BA90A_CLEAR_ALL_EVENT;
+	int ret;
+
+	mutex_lock(&ts->lock);
+	/* Drop events queued before the scan stopped, as fts_reinit() does. */
+	ret = fts1ba90a_write(ts->client, &clear, 1);
+	if (!ret)
+		ret = fts1ba90a_start_scan(ts);
+	mutex_unlock(&ts->lock);
+	if (ret)
+		dev_warn(dev, "cannot restart scanning after resume: %d\n", ret);
+
+	enable_irq(ts->client->irq);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(fts1ba90a_pm_ops, fts1ba90a_suspend,
+				fts1ba90a_resume);
+
 static const struct of_device_id fts1ba90a_of_match[] = {
 	{ .compatible = "stm,fts_touch" },
 	{ }
@@ -516,6 +581,7 @@ static struct i2c_driver fts1ba90a_driver = {
 	.driver = {
 		.name = "fts1ba90a",
 		.of_match_table = fts1ba90a_of_match,
+		.pm = pm_sleep_ptr(&fts1ba90a_pm_ops),
 	},
 	.probe = fts1ba90a_probe,
 	.remove = fts1ba90a_remove,

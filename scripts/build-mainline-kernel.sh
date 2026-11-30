@@ -222,6 +222,13 @@ apply_unless 'Samsung HSP.2.0 also faults on MU-EDCA' \
 apply_unless 'CSI2 Rx IRQ status' \
 	drivers/media/platform/qcom/camss/camss-csid-gen3.c camss-log-csi2-rx-irq-status.patch
 
+# Sleep-drain investigation (docs/porting-log.md, Session 28 addendum):
+# log once per system suspend whether pcie-qcom took the WLAN link to
+# L2/D3cold (all interconnect votes dropped) or kept it up, and which PCI
+# function blocked it. Diagnostic only; see the patch header.
+apply_unless 'X716 sleep-drain diagnostic' \
+	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-log-suspend-d3cold.patch
+
 # Kbuild's LLVM=1 points HOSTCC/HOSTCXX at bare clang-unwrapped even when an
 # environment-exported override is present -- only a command-line-supplied
 # HOSTCC/HOSTCXX takes effect. Same is true of KCFLAGS (needed for
