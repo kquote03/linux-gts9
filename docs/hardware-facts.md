@@ -1281,13 +1281,47 @@ the X716B**; see `docs/porting-log.md` Session 24.
   all present. Not yet measured: an actual cross-process Binder
   transaction (`scripts/waydroid-kernel-smoke.c` exists but hasn't been
   run against this kernel).
-- **Gunyah runtime RM overlay import fails on real X716B firmware**:
-  `dmesg` shows `Gunyah: Qualcomm runtime RM overlay failed: -22`
-  (`-EINVAL`) at `0.073217s` into boot, confirming the firmware *does*
-  provide a runtime overlay (this was previously unknown for X716B
-  specifically). `/dev/gunyah` does not appear. The specific failing
-  check inside `qcom_hyp_keep_rm_fragment()`/`qcom_hyp_read()` has not
-  been isolated — this is measured evidence of a rejection, not yet a
-  root cause, and not evidence either way about whether Ultra's firmware-
-  policy restriction (`ubuntu-galaxy-tab-s9-ultra/docs/virtualization.md`)
-  applies here too.
+- **Gunyah host fully working on real X716B hardware (measured
+  2026-09-27, Session 28)**: the Session 27 `-EINVAL` was a locally-
+  authored validator bug (`gunyah-x716-validation.patch` required every
+  child of the firmware's `/hypervisor` DT node to be
+  `qcom,resource-manager-1-0`-compatible; real firmware also ships
+  `qcom,gunyah-vm` and `qcom,gh-watchdog` siblings). Fixed to require
+  exactly one matching child. After the fix: `dmesg` shows `Gunyah:
+  applied Qualcomm runtime RM overlay id=1` and `Running under Gunyah
+  hypervisor 51/v1`; `/dev/gunyah` present;
+  `/sys/firmware/devicetree/base/hypervisor/` shows all three real
+  children (`qcom,gunyah-vm` reports HLOS is VMID 3). Non-destructive
+  smoke tests (`gts9-gunyah-check`, `gunyah-smoke.c` manager-only and
+  full run) all pass on hardware.
+- **KVM confirmed dead, as predicted architecturally**: `dmesg` —
+  `kvm [1]: HYP mode not available`, `kvm_arm_init` returns `-19`
+  (`ENODEV`). Gunyah owns EL2; not revisited further.
+- **Guest execution confirmed blocked by firmware policy (measured +
+  independently statically verified, not assumed from the Ultra)**:
+  `scripts/gunyah-vm-start-smoke.c`'s `GH_VM_START` attempt (a 16-byte
+  bare AArch64 payload, no OS) fails at the memory-donation stage —
+  `dmesg`: `RM rejected message 51000012/51000013. Error: 3`
+  (`GH_RM_ERROR_DENIED`) on both `GH_VM_ANDROID_LEND_USER_MEM` and
+  `GH_VM_SET_USER_MEM_REGION` — before `gh_rm_vm_configure`/
+  `gh_rm_vm_init` are ever reached. (An initial attempt at GPA
+  `0x80000000` was a self-inflicted bug — that exact range is
+  `80000000-80dfffff : reserved` in `/proc/iomem`, the SoC's own
+  `hyp_mem` carveout; retrying at a confirmed-free GPA `0xc0000000`
+  reproduced the identical RM denial, ruling out the address collision.)
+  Read-only extraction of this device's own `hyp` partition (sha256
+  `1e6e87c78342474f10d97e47b59378caf522bd46ec76c2355d2ac98bc80ac6ff`,
+  pulled directly from `/dev/disk/by-partlabel/hyp` in the running
+  Fedora session — no TWRP needed) and independent `llvm-objdump`
+  disassembly of the embedded Resource Manager ELF (file offset
+  `0x1145c0`) found the generic VMID allocator capped at 63
+  (`cmp w0, #0x3f` at offset `0x39288`) and a privilege gate requiring
+  VMID ≥ 64 (`cmp w8, #0x40` at offset `0x47100`) — file offsets matching
+  the Ultra's own documented findings for their (differently-hashed)
+  firmware almost exactly. Conclusion: this firmware enforces the same
+  self-contradictory policy the Ultra found (generic allocation can
+  never grant a privileged VMID), confirmed independently on X716B's own
+  extracted firmware rather than assumed transferable. No unsigned/
+  owner-supplied guest (including a future Windows ARM64 attempt) can
+  execute on this specific `hyp` build via any Linux-side change. See
+  Session 28, `docs/porting-log.md`, for the full evidence chain.

@@ -6,7 +6,7 @@
  #include <linux/slab.h>
 +#include <linux/overflow.h>
  #include <linux/uaccess.h>
- 
+
  #define QCOM_HYP_INFO_GET_DTB_ADDRESS	0x02000609U
 @@ -40,8 +41,11 @@
  static int qcom_hyp_read(phys_addr_t phys, void *dst, size_t size)
@@ -14,7 +14,7 @@
  	void __iomem *mapping;
 +	phys_addr_t end;
  	int ret;
- 
+
 +	if (!phys || !size || check_add_overflow(phys, (phys_addr_t)size, &end))
 +		return -EINVAL;
  	mapping = ioremap(phys, size);
@@ -28,12 +28,12 @@
 +	const char *target;
  	const fdt32_t *old_interrupts;
  	fdt32_t interrupts[8];
- 	unsigned int i;
+-	unsigned int i;
++	unsigned int i, rm_count;
  	int len;
 -	int node, ret;
--
 +	int node, ret, child, overlay;
-+
+
 +	/* X716B: accept only a root-targeted RM overlay, never firmware carveouts. */
 +	node = fdt_path_offset(fdt, "/fragment@0");
 +	if (node < 0)
@@ -57,10 +57,10 @@
  	for (i = 0; i < ARRAY_SIZE(discard); i++) {
  		node = fdt_path_offset(fdt, discard[i]);
  		if (node < 0) {
-@@ -74,13 +100,32 @@
+@@ -74,13 +100,42 @@
  			return ret;
  	}
- 
+
 +	overlay = fdt_path_offset(fdt, "/fragment@0/__overlay__");
 +	if (overlay < 0)
 +		return overlay;
@@ -70,9 +70,19 @@
  	node = fdt_path_offset(fdt, "/fragment@0/__overlay__/hypervisor");
  	if (node < 0)
  		return node;
++	/*
++	 * Real firmware ships additional siblings under /hypervisor besides
++	 * the resource manager -- e.g. a qcom,gunyah-vm self-identification
++	 * node and a qcom,gh-watchdog node. Reject the overlay only when the
++	 * resource-manager node itself is missing or duplicated, not merely
++	 * because other legitimate hypervisor-owned nodes are present.
++	 */
++	rm_count = 0;
 +	fdt_for_each_subnode(child, fdt, node)
-+		if (fdt_node_check_compatible(fdt, child, "qcom,resource-manager-1-0"))
-+			return -EINVAL;
++		if (!fdt_node_check_compatible(fdt, child, "qcom,resource-manager-1-0"))
++			rm_count++;
++	if (rm_count != 1)
++		return -EINVAL;
  	node = fdt_node_offset_by_compatible(fdt, node,
  					    "qcom,resource-manager-1-0");
  	if (node < 0)
@@ -90,7 +100,7 @@
  	old_interrupts = fdt_getprop(fdt, node, "interrupts", &len);
  	if (!old_interrupts || len != 6 * sizeof(*old_interrupts))
  		return -EINVAL;
-@@ -89,6 +134,8 @@
+@@ -89,6 +144,8 @@
  	 * SPI interrupts must set that extra cell to zero.
  	 */
  	for (i = 0; i < 2; i++) {
@@ -99,18 +109,10 @@
  		memcpy(&interrupts[i * 4], &old_interrupts[i * 3],
  		       3 * sizeof(*old_interrupts));
  		interrupts[i * 4 + 3] = cpu_to_fdt32(0);
-@@ -116,7 +163,7 @@
- 	ret = qcom_hyp_read(phys, fdt, allocation);
- 	if (ret)
- 		goto out;
- 	ret = fdt_check_header(fdt);
- 	if (ret)
- 		goto out;
- 	total = fdt_totalsize(fdt);
-@@ -171,7 +218,11 @@
+@@ -171,7 +228,11 @@
  	    info.size < offsetofend(struct qcom_hyp_bootinfo, num_dtbos))
  		return -EINVAL;
- 
+
 -	count = min_t(unsigned int, info.num_dtbos, QCOM_HYP_MAX_DTBOS);
 +	if (!info.num_dtbos || info.num_dtbos > QCOM_HYP_MAX_DTBOS ||
 +	    info.size < offsetof(struct qcom_hyp_bootinfo, dtbo) +
@@ -138,5 +140,5 @@
 +	if (!of_machine_is_compatible("samsung,gts9-5g") ||
 +	    !qcom_scm_is_available())
  		return -ENODEV;
- 
+
  	if (!gh_has_qcom_extensions())
