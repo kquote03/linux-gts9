@@ -148,11 +148,40 @@ check_fits "$vendor_lz4_ramdisk" "$vendor_boot_size" "vendor_boot"
 # serial console too, in addition to earlycon's early-only coverage.
 # Multiple console= entries are cumulative in the kernel's own parsing,
 # not last-one-wins, so both are active at once.
-cmdline="earlycon console=tty0 console=ttyGS0,115200 loglevel=8 log_buf_len=4M panic=10 clk_ignore_unused pd_ignore_unused regulator_ignore_unused initcall_debug"
-# Staged power-tuning knobs (docs/charging-mode.md, docs/porting-log.md Session 25):
-#   CMDLINE_DROP="initcall_debug regulator_ignore_unused"   remove bring-up flags
-#   CMDLINE_EXTRA="gts9.charger=1"                           append parameters
-# The bring-up flags keep every unused clock, power domain and regulator on for
+#
+# Default = the cmdline actually deployed since docs/porting-log.md
+# "Session 28 addendum" (vendor_boot "cmdline-A", sha256 9cb98e41...):
+# pd_ignore_unused and initcall_debug dropped, fw_devlink.sync_state=timeout
+# added so gcc/gpu_cc stop waiting forever on the never-bound 3d6a000.gmu
+# consumer and actually park their unused clocks/GDSCs ("Timed out. Forcing
+# sync_state()" in dmesg).
+#
+# CMDLINE_PROFILE selects a base before CMDLINE_DROP/CMDLINE_EXTRA apply:
+#   default   what is deployed (above).
+#   lowpower  TEST profile for sleep-drain work: additionally drops
+#             clk_ignore_unused and regulator_ignore_unused (unused clocks and
+#             rails are switched off at late_initcall/sync_state), drops
+#             earlycon, and replaces loglevel=8 with "quiet loglevel=4".
+#             console=tty0/ttyGS0 stay, so the USB serial console still
+#             works. Not validated on hardware: anything left on only by
+#             those two flags (camera, display, audio rails without a DT
+#             consumer) can stop working -- check boot, panel, touch, Wi-Fi,
+#             audio and camera before adopting it.
+cmdline_default="earlycon console=tty0 console=ttyGS0,115200 loglevel=8 log_buf_len=4M panic=10 clk_ignore_unused regulator_ignore_unused fw_devlink.sync_state=timeout"
+cmdline_lowpower="console=tty0 console=ttyGS0,115200 quiet loglevel=4 log_buf_len=4M panic=10 fw_devlink.sync_state=timeout"
+case ${CMDLINE_PROFILE:-default} in
+	default) cmdline=$cmdline_default ;;
+	lowpower) cmdline=$cmdline_lowpower ;;
+	*)
+		echo "unknown CMDLINE_PROFILE '${CMDLINE_PROFILE}' (default|lowpower)" >&2
+		exit 1
+		;;
+esac
+# Staged power-tuning knobs (docs/charging-mode.md, docs/porting-log.md Session 25),
+# applied on top of the profile:
+#   CMDLINE_DROP="regulator_ignore_unused"   remove individual flags
+#   CMDLINE_EXTRA="gts9.charger=1"           append parameters
+# The remaining bring-up flags keep every unused clock and regulator on for
 # the whole uptime; drop them one at a time and check boot + sleep on hardware.
 for drop in ${CMDLINE_DROP:-}; do
 	cmdline=" $cmdline "

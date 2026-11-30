@@ -33,6 +33,8 @@
 
 /dts-v1/;
 
+#include <dt-bindings/input/gpio-keys.h>
+#include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
@@ -300,7 +302,7 @@
 	gpio-keys {
 		compatible = "gpio-keys";
 		pinctrl-names = "default";
-		pinctrl-0 = <&volume_up_n>;
+		pinctrl-0 = <&volume_up_n>, <&hall_irq_default>;
 
 		key-volume-up {
 			label = "Volume Up";
@@ -309,6 +311,29 @@
 			debounce-interval = <15>;
 			linux,can-disable;
 			wakeup-source;
+		};
+
+		/*
+		 * Book-cover hall sensor. Stock gts9_eur_openx_w00_r04.dts
+		 * hall_ic/hall: gpios = <&tlmm 107 GPIO_ACTIVE_LOW>,
+		 * hall_ic,debounce-interval = <50>; Samsung reports it as its
+		 * private SW_FLIP (0x15), mainline userspace (logind
+		 * HandleLidSwitch) understands SW_LID. TLMM 107 is PDC-wake
+		 * capable (pinctrl-sm8550.c maps it to PDC 139). Wakes only on
+		 * opening (deassert), so closing the cover suspends via logind
+		 * instead of waking the tablet. Revert: delete this child and
+		 * &hall_irq_default from pinctrl-0. The second stock hall input
+		 * (hall_wacom, gpio203, SW 0x1e) is not wired here.
+		 */
+		switch-lid {
+			label = "Hall Effect Sensor";
+			gpios = <&tlmm 107 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			debounce-interval = <50>;
+			linux,can-disable;
+			wakeup-source;
+			wakeup-event-action = <EV_ACT_DEASSERTED>;
 		};
 	};
 };
@@ -846,6 +871,31 @@
 		bias-disable;
 		input-enable;
 	};
+
+	/* Stock fragment@47 hall_irq: gpio, 2 mA, input, bias-disable. */
+	hall_irq_default: hall-irq-default-state {
+		pins = "gpio107";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		input-enable;
+	};
+};
+
+/*
+ * Sleep drain (docs/porting-log.md, Session 28 addendum): the QCE crypto
+ * engine votes 393600 on ebi with QCOM_ICC_TAG_ALWAYS at probe and the
+ * mainline qce driver has no PM callbacks, so that vote sits in the RPMh
+ * sleep set forever and keeps DDR out of self-refresh (unbinding qcrypto
+ * moved the MC0/SH0 sleep vote 0x601743a9 -> 0x600003a9). Nothing here
+ * needs it: its algorithms register at priority 175/275, below the ARMv8
+ * Crypto Extensions drivers that the kernel picks anyway, and UFS inline
+ * encryption uses the separate ICE block (ufs_mem_hc's qcom,ice), not QCE.
+ * cryptobam stays: it is controlled-remotely and casts no vote.
+ * Revert: delete this node.
+ */
+&crypto {
+	status = "disabled";
 };
 
 &uart7 {
@@ -2284,6 +2334,25 @@
 		compatible = "dongwoon,dw9808-vcm";
 		reg = <0x0c>;
 		vcc-supply = <&rear_cam_vio>;
+	};
+
+	/*
+	 * Rear module calibration EEPROM (Samsung cal map: module ID, AWB, LSC,
+	 * PDAF, AF). Stock qcom,eeprom0: slave-addr 0xb0 (7-bit 0x58) on
+	 * cci1 cci-master 0, the lens's bus; cam_vio + GPIO15 RCAM_LDO_EN, i.e.
+	 * rear_cam_vio. The stock module descriptor names the part
+	 * "p24c256f_hi1337" (Puya P24C256F, 32 KiB, 16-bit word address), an
+	 * AT24-compatible serial EEPROM; read-only here. Unverified on hardware:
+	 * if probe fails (at24 test read), nothing else depends on it.
+	 * Dump/parse with scripts/dump-camera-eeprom.py. The front module has
+	 * no separate EEPROM: stock reads its calibration from the HI1337's own
+	 * OTP (cam_otp_hi1337_read_memory, EEPROMName "hi1337_otp").
+	 */
+	rear_eeprom: eeprom@58 {
+		compatible = "atmel,24c256";
+		reg = <0x58>;
+		vcc-supply = <&rear_cam_vio>;
+		read-only;
 	};
 };
 

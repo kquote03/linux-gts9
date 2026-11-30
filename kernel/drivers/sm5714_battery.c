@@ -45,14 +45,27 @@
 #define  SM5714_CHG_STATUS2_TOPOFF	BIT(5)
 #define SM5714_CHG_REG_CNTL1		0x13
 #define  SM5714_CHG_CNTL1_ENQ4FET	BIT(3)
+#define  SM5714_CHG_CNTL1_AICLEN	BIT(6)
 #define SM5714_CHG_REG_CNTL2		0x14
 #define  SM5714_CHG_CNTL2_MODE_MASK	GENMASK(3, 0)
+#define  SM5714_CHG_CNTL2_SUSPEND	0x00	/* buck off: input suspended */
 #define  SM5714_CHG_CNTL2_CHARGING	0x05
 #define  SM5714_CHG_CNTL2_USB_OTG	0x07
 #define SM5714_CHG_REG_VBUSCNTL		0x15
 #define SM5714_CHG_REG_CHGCNTL2		0x18
 #define SM5714_CHG_REG_CHGCNTL4		0x1a
 #define  SM5714_CHG_BATREG_MASK		GENMASK(5, 0)
+/*
+ * Charger watchdog, sm5714-private.h / sm5714_charger.c chg_set_wdt_*():
+ * bit0 enable, bits[2:1] period, bit3 kick (self-clearing), bit6 clear the
+ * expired flag, bit7 expired.  Expiry returns the charger block to its
+ * power-on defaults (500 mA input) while the cable stays attached.
+ */
+#define SM5714_CHG_REG_WDTCNTL		0x22
+#define  SM5714_CHG_WDT_EN		BIT(0)
+#define  SM5714_CHG_WDT_KICK		BIT(3)
+#define  SM5714_CHG_WDT_CLR_EXPIRED	BIT(6)
+#define  SM5714_CHG_WDT_EXPIRED		BIT(7)
 #define SM5714_CHG_REG_BSTCNTL1		0x23
 #define  SM5714_CHG_BSTCNTL1_OTG_MASK	(GENMASK(7, 6) | GENMASK(3, 0))
 #define  SM5714_CHG_BSTCNTL1_5V1_900MA	0x46
@@ -64,6 +77,10 @@
 #define  SM5714_CHG_BSTCNTL1_5V1	0x06
 #define  SM5714_CHG_BSTCNTL1_MA_SHIFT	6
 #define SM5714_CHG_REG_DEVICEID		0x50
+/* CHGCNTL11[7:6]: AICL VBUS threshold, 0x2 = 4.5 V (stock AICL_TH_V_4_5). */
+#define SM5714_CHG_REG_CHGCNTL11	0x46
+#define  SM5714_CHG_AICL_TH_MASK	GENMASK(7, 6)
+#define  SM5714_CHG_AICL_TH_4V5		(0x2 << 6)
 
 /* MUIC block (8-bit registers, at SM5714_MUIC_I2C_ADDR). */
 #define SM5714_MUIC_REG_CNTL		0x05
@@ -138,6 +155,12 @@ struct sm5714_battery {
 	 * contract (see sm5714_battery_fast_charge_enabled()).
 	 */
 	bool fast_charge;
+	/*
+	 * Debug: buck held in suspend mode so the pack alone feeds the
+	 * system with a cable still attached (battery-only drain runs).
+	 * Driver state only, false at every probe; see input_disable_store().
+	 */
+	bool input_disabled;
 };
 
 static DEFINE_MUTEX(sm5714_global_lock);
@@ -390,6 +413,10 @@ static int sm5714_configure_charging(struct sm5714_battery *sm)
 		ret = -EBUSY;
 		goto out_unlock;
 	}
+	if (READ_ONCE(sm->input_disabled)) {
+		ret = 0;
+		goto out_unlock;
+	}
 
 	typec_mv = sm->typec_mv;
 	typec_ma = sm->typec_ma;
@@ -492,6 +519,21 @@ static int sm5714_configure_charging(struct sm5714_battery *sm)
 	if (ret)
 		goto out_unlock;
 
+	/*
+	 * Stock sm5714_chg_init() arms input-current AICL at a 4.5 V VBUS
+	 * threshold.  Without it a weak 5 V source under heavy system load
+	 * is pulled into UVLO instead of having its input current trimmed,
+	 * and the charger restarts over and over.  Re-armed here for the same
+	 * reason as the float voltage.  Best effort: failure only loses AICL.
+	 */
+	if (sm5714_chg_update_bits(sm, SM5714_CHG_REG_CHGCNTL11,
+				   SM5714_CHG_AICL_TH_MASK,
+				   SM5714_CHG_AICL_TH_4V5) ||
+	    sm5714_chg_update_bits(sm, SM5714_CHG_REG_CNTL1,
+				   SM5714_CHG_CNTL1_AICLEN,
+				   SM5714_CHG_CNTL1_AICLEN))
+		dev_warn_once(sm->dev, "cannot arm input-current AICL\n");
+
 	if (input_ma > 500)
 		usleep_range(DIV_ROUND_UP(input_ma - 500, 250) * 1000,
 			     DIV_ROUND_UP(input_ma - 500, 250) * 1000 + 1000);
@@ -568,6 +610,10 @@ int sm5714_battery_set_direct_charge(bool active)
 	}
 
 	if (active) {
+		if (READ_ONCE(sm->input_disabled)) {
+			ret = -EPERM;
+			goto out;
+		}
 		ret = sm5714_get_temp(sm, &temp);
 		if (ret)
 			goto out;
@@ -680,7 +726,9 @@ int sm5714_battery_set_otg(bool active)
 		ret = sm5714_chg_update_bits(
 			sm, SM5714_CHG_REG_CNTL2,
 			SM5714_CHG_CNTL2_MODE_MASK,
-			SM5714_CHG_CNTL2_CHARGING);
+			READ_ONCE(sm->input_disabled) ?
+				SM5714_CHG_CNTL2_SUSPEND :
+				SM5714_CHG_CNTL2_CHARGING);
 		if (!ret) {
 			WRITE_ONCE(sm->otg_active, false);
 			ret = sm5714_muic_set_otg_path(sm, false);
@@ -875,7 +923,7 @@ static int sm5714_get_status(struct sm5714_battery *sm)
 {
 	int st1, st2;
 
-	if (READ_ONCE(sm->otg_active))
+	if (READ_ONCE(sm->otg_active) || READ_ONCE(sm->input_disabled))
 		return POWER_SUPPLY_STATUS_DISCHARGING;
 
 	st1 = i2c_smbus_read_byte_data(sm->chg, SM5714_CHG_REG_STATUS1);
@@ -976,7 +1024,8 @@ static int sm5714_usb_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
-		ret = sm5714_get_online(sm);
+		/* With input_disable set userspace should see battery power. */
+		ret = READ_ONCE(sm->input_disabled) ? 0 : sm5714_get_online(sm);
 		break;
 	case POWER_SUPPLY_PROP_USB_TYPE:
 		ret = sm5714_get_usb_type(sm);
@@ -1046,6 +1095,73 @@ static const struct power_supply_desc sm5714_usb_desc = {
 };
 
 /*
+ * Samsung enables the charger watchdog while charging and kicks it from its
+ * monitor work (sm5714_charger.c, chg_set_wdt_enable()/chg_set_wdt_tmr_reset()).
+ * This driver never enables it, but whatever ran before Linux (stock
+ * Android, ABL's off-mode charger) may leave it armed; an unfed watchdog
+ * silently drops the input limit to the 500 mA default with the cable still
+ * attached.  Feed it when it is armed, and redo the programming if it has
+ * already expired.
+ */
+static void sm5714_service_watchdog(struct sm5714_battery *sm)
+{
+	int wdt = i2c_smbus_read_byte_data(sm->chg, SM5714_CHG_REG_WDTCNTL);
+
+	if (wdt < 0)
+		return;
+
+	if (wdt & SM5714_CHG_WDT_EXPIRED) {
+		dev_warn(sm->dev,
+			 "charger watchdog had expired (WDTCNTL 0x%02x): reprogramming\n",
+			 wdt);
+		sm5714_chg_update_bits(sm, SM5714_CHG_REG_WDTCNTL,
+				       SM5714_CHG_WDT_CLR_EXPIRED,
+				       SM5714_CHG_WDT_CLR_EXPIRED);
+		if (!READ_ONCE(sm->direct_charging))
+			sm5714_configure_charging(sm);
+	}
+
+	if (wdt & SM5714_CHG_WDT_EN)
+		sm5714_chg_update_bits(sm, SM5714_CHG_REG_WDTCNTL,
+				       SM5714_CHG_WDT_KICK, SM5714_CHG_WDT_KICK);
+}
+
+/*
+ * Buck on/off, following stock sm5714_chg_buck_control(): close Q4 so the
+ * pack carries the system across the switch, put the charger in suspend
+ * mode (OP_MODE_SUSPEND = 0), then open Q4 again.  Turning it back on
+ * restores the charging mode and leaves the rest to
+ * sm5714_configure_charging().
+ */
+static int sm5714_set_input_suspend(struct sm5714_battery *sm, bool suspend)
+{
+	int ret;
+
+	mutex_lock(&sm->chg_lock);
+	if (suspend) {
+		ret = sm5714_chg_update_bits(sm, SM5714_CHG_REG_CNTL1,
+					     SM5714_CHG_CNTL1_ENQ4FET,
+					     SM5714_CHG_CNTL1_ENQ4FET);
+		if (!ret)
+			ret = sm5714_chg_update_bits(sm, SM5714_CHG_REG_CNTL2,
+						     SM5714_CHG_CNTL2_MODE_MASK,
+						     SM5714_CHG_CNTL2_SUSPEND);
+		if (!ret)
+			ret = sm5714_chg_update_bits(sm, SM5714_CHG_REG_CNTL1,
+						     SM5714_CHG_CNTL1_ENQ4FET, 0);
+	} else {
+		ret = sm5714_chg_update_bits(sm, SM5714_CHG_REG_CNTL2,
+					     SM5714_CHG_CNTL2_MODE_MASK,
+					     SM5714_CHG_CNTL2_CHARGING);
+		/* Buck start-up time, as in the vendor driver. */
+		usleep_range(10000, 11000);
+	}
+	mutex_unlock(&sm->chg_lock);
+
+	return ret;
+}
+
+/*
  * The charger interrupt is shared with the MUIC and fuel-gauge blocks.  Until
  * that MFD interrupt domain is implemented, poll VBUS and charging state once
  * per second so desktop indication follows a cable event promptly.  Capacity
@@ -1079,12 +1195,27 @@ static void sm5714_poll_work(struct work_struct *work)
 		status = sm5714_get_status(sm);
 	}
 
+	if (online > 0)
+		sm5714_service_watchdog(sm);
+
+	/*
+	 * input_disable: the chip may drop back to its default (charging)
+	 * mode after a cable re-plug; hold the buck in suspend while set.
+	 */
+	if (READ_ONCE(sm->input_disabled) && !READ_ONCE(sm->otg_active)) {
+		cntl1 = i2c_smbus_read_byte_data(sm->chg, SM5714_CHG_REG_CNTL2);
+		if (cntl1 >= 0 && (cntl1 & SM5714_CHG_CNTL2_MODE_MASK) !=
+				  SM5714_CHG_CNTL2_SUSPEND)
+			sm5714_set_input_suspend(sm, true);
+	}
+
 	/*
 	 * Samsung's shutdown leaves Q4 open.  Recover it at boot or after a
 	 * cable insertion, but do not override thermal/full-charge decisions
 	 * when the charging path is already enabled.
 	 */
 	if (online > 0 && !READ_ONCE(sm->direct_charging) &&
+	    !READ_ONCE(sm->input_disabled) &&
 	    status == POWER_SUPPLY_STATUS_NOT_CHARGING &&
 	    sm->thermal_state != SM5714_THERMAL_STOP) {
 		cntl1 = i2c_smbus_read_byte_data(sm->chg, SM5714_CHG_REG_CNTL1);
@@ -1198,8 +1329,70 @@ static ssize_t fast_charge_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(fast_charge);
 
+/*
+ * Debug switch: 1 suspends the charger input (buck off) so the pack alone
+ * powers the tablet with a cable still attached -- for measuring battery
+ * drain, including across system suspend, without unplugging the USB
+ * serial/network link.  usb ONLINE reads 0 and the battery DISCHARGING while
+ * it is set, so userspace power policy behaves as on battery.  Off by
+ * default; not persistent: every probe starts with it off and restores the
+ * charging mode, and shutdown/reboot restores it too.  Refused while the
+ * SM5440 pump owns the battery path (unplug or wait for it to hand back).
+ */
+static ssize_t input_disable_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	struct sm5714_battery *sm = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(sm->input_disabled));
+}
+
+static ssize_t input_disable_store(struct device *dev,
+				   struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	struct sm5714_battery *sm = dev_get_drvdata(dev);
+	bool disable;
+	int ret;
+
+	ret = kstrtobool(buf, &disable);
+	if (ret)
+		return ret;
+
+	mutex_lock(&sm5714_global_lock);
+	if (disable == READ_ONCE(sm->input_disabled))
+		goto out;
+	if (disable && (READ_ONCE(sm->direct_charging) ||
+			READ_ONCE(sm->otg_active))) {
+		ret = -EBUSY;
+		goto out;
+	}
+
+	if (disable) {
+		WRITE_ONCE(sm->input_disabled, true);
+		ret = sm5714_set_input_suspend(sm, true);
+		if (ret)
+			WRITE_ONCE(sm->input_disabled, false);
+	} else {
+		WRITE_ONCE(sm->input_disabled, false);
+		ret = sm5714_set_input_suspend(sm, false);
+		if (!ret && sm5714_get_online(sm) > 0)
+			ret = sm5714_configure_charging(sm);
+	}
+	if (!ret)
+		dev_info(dev, "charger input %s (debug)\n",
+			 disable ? "suspended" : "restored");
+	power_supply_changed(sm->psy_usb);
+	power_supply_changed(sm->psy_bat);
+out:
+	mutex_unlock(&sm5714_global_lock);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(input_disable);
+
 static struct attribute *sm5714_attrs[] = {
 	&dev_attr_fast_charge.attr,
+	&dev_attr_input_disable.attr,
 	NULL,
 };
 
@@ -1215,7 +1408,7 @@ bool sm5714_battery_fast_charge_enabled(void)
 	sm = sm5714_primary;
 	mutex_unlock(&sm5714_global_lock);
 
-	return sm && sm->fast_charge;
+	return sm && sm->fast_charge && !READ_ONCE(sm->input_disabled);
 }
 EXPORT_SYMBOL_GPL(sm5714_battery_fast_charge_enabled);
 
@@ -1330,6 +1523,19 @@ static int sm5714_probe(struct i2c_client *client)
 				 sm->float_uv / 1000);
 	}
 
+	/*
+	 * input_disable is not persistent, but the charger keeps its mode
+	 * across an AP reboot.  A buck left in suspend mode by a debug session
+	 * (or anything else) is put back into charging mode, the same default
+	 * the vendor operation table selects with nothing else attached.
+	 */
+	ret = i2c_smbus_read_byte_data(client, SM5714_CHG_REG_CNTL2);
+	if (ret >= 0 && (ret & SM5714_CHG_CNTL2_MODE_MASK) ==
+			SM5714_CHG_CNTL2_SUSPEND) {
+		dev_info(dev, "charger was left in suspend mode: restoring\n");
+		sm5714_set_input_suspend(sm, false);
+	}
+
 	sm->last_status = sm5714_get_status(sm);
 	if (sm5714_get_capacity(sm, &sm->last_capacity))
 		sm->last_capacity = -1;
@@ -1355,6 +1561,17 @@ static int sm5714_probe(struct i2c_client *client)
 	return 0;
 }
 
+static void sm5714_shutdown(struct i2c_client *client)
+{
+	struct sm5714_battery *sm = i2c_get_clientdata(client);
+
+	cancel_delayed_work_sync(&sm->poll_work);
+	if (READ_ONCE(sm->input_disabled)) {
+		WRITE_ONCE(sm->input_disabled, false);
+		sm5714_set_input_suspend(sm, false);
+	}
+}
+
 static const struct of_device_id sm5714_of_match[] = {
 	{ .compatible = "siliconmitus,sm5714" },
 	{ }
@@ -1374,6 +1591,7 @@ static struct i2c_driver sm5714_driver = {
 		.pm = pm_sleep_ptr(&sm5714_pm_ops),
 	},
 	.probe = sm5714_probe,
+	.shutdown = sm5714_shutdown,
 	.id_table = sm5714_i2c_id,
 };
 module_i2c_driver(sm5714_driver);
