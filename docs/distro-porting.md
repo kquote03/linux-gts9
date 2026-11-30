@@ -57,11 +57,45 @@ cover:
   `system-sleep/` wrappers are intentionally absent because Fedora does not
   search that source-tree path for this overlay.
 - `etc/tmpfiles.d/**` — `systemd-tmpfiles`' own convention.
+- Memory policy: `etc/systemd/zram-generator.conf` (zstd, 1.5x RAM, in
+  `/etc` so it overrides Fedora's zram-generator-defaults), systemd-oomd
+  drop-ins (`etc/systemd/oomd.conf.d/`, `user@.service.d/`, `-.slice.d/`)
+  and `usr/lib/systemd/system-preset/80-gts9-trim.preset`; the matching
+  sysctls are in `overlay-common/etc/sysctl.d/91-gts9-memory.conf`.
 - The `usr/libexec/gts9wifi-*` scripts that call `systemctl` directly
   (`gts9wifi-bt-revive`, `gts9wifi-wait-sensor-proxy`,
   `gts9wifi-sensors-resume`, and the resume helper) — these encode systemd-specific *behavior*
   (restarting a named unit), not just systemd-specific *placement*, so
   they don't belong in the common layer even though they're plain shell.
+
+**`rootfs/overlay-kde/`** — optional desktop layer for KDE Plasma 6
+(plasmalogin), applied after the init-system layer (and after
+`overlay-internal/` on internal installs). System-wide defaults only, no
+per-user dotfiles: `etc/xdg/{powerdevilrc,kscreenlockerrc,kwinrc,baloofilerc}`
+(power key = suspend, lock on resume, battery: dim 30 s / screen off 60 s /
+suspend 5 min, AC: screen off 5 min / never suspend; plasma-keyboard as the
+KWin input method so it also shows on the lock screen; touch edges; file
+indexing off), `etc/systemd/user/app-*@autostart.service -> /dev/null`
+masks for background autostart entries (Discover notifier, ABRT applet,
+kalendarac/Akonadi, sealert), `etc/environment.d/60-gts9-touch.conf`
+(native-Wayland Firefox/Zen) and `etc/plasmalogin.conf.d/20-gts9-autologin.conf`
+(the Fedora builder rewrites `User=` to `$GTS9_USER`). Built by
+`GTS9_DESKTOP=kde scripts/build-fedora-rootfs.sh`. Unlock is the account
+password; for a short numeric PIN set it as root (`sudo passwd <user>`, root
+bypasses pwquality's length check) — that also becomes the sudo password.
+
+**Pushing overlays to a running tablet:** `scripts/push-overlay.sh` merges
+`overlay-common`, `overlay-systemd`, `overlay-internal` and `overlay-kde`
+(or the overlays named on the command line) in builder order, stages them
+over SSH, installs them root-owned with `rsync --checksum` (only the
+executable bit is carried; existing directories are left alone; nothing is
+deleted), then runs `daemon-reload`, `udevadm control --reload`,
+`sysctl --system` and `systemd-tmpfiles --create`. Run with `--dry-run`
+first: it lists every file that would change. Host, known_hosts and extra ssh
+options come from `GTS9_HOST`, `GTS9_KNOWN_HOSTS`, `GTS9_SSH_OPTS`; sudo
+prompts on the terminal unless `GTS9_SUDO_PASS` is exported (never write it
+into a file). Units are reloaded, not restarted; zram size/algorithm changes
+need a reboot.
 
 ## Porting checklist for a new distro/init system
 

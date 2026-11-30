@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+#
+# Background services that cost this tablet RAM, I/O or boot time and give a
+# single-user touch device nothing.  Applied by systemd-preset-all on first
+# boot (85-gts9wifi.preset and Fedora's 90-default.preset are read after
+# this file, so these lines win).  Re-enable any of them by hand if wanted.
+#
+# NetworkManager-wait-online: holds network-online.target for ~13 s at boot;
+#   nothing on this device needs the network before the desktop.
+disable NetworkManager-wait-online.service
+# ABRT crash collection (systemd-coredump + DrKonqi already cover crashes).
+disable abrtd.service
+disable abrt-journal-core.service
+disable abrt-oops.service
+disable abrt-vmcore.service
+disable abrt-xorg.service
+# plocate's daily full-filesystem walk (~15 s of I/O on UFS, more on SD).
+disable plocate-updatedb.timer
+# dnf metadata refresh; Discover/PackageKit fetch on demand.
+disable dnf-makecache.timer

@@ -78,7 +78,15 @@ build_user="${GTS9_USER:-x716b}"
 #   faster under qemu emulation -- build and boot-test this first as a
 #   checkpoint before committing to the much larger, much slower GNOME
 #   install (every package's %post runs emulated, not natively).
+# kde = Fedora KDE Plasma (plasmalogin, plasma-keyboard) plus
+#   rootfs/overlay-kde/ (touch/power/lock defaults, autologin); the device
+#   stack (sensors, camera) is built exactly as for gnome.
 desktop="${GTS9_DESKTOP:-core}"
+case $desktop in
+gnome|kde) graphical=1 ;;
+core) graphical=0 ;;
+*) echo "GTS9_DESKTOP must be core, gnome or kde (got: $desktop)" >&2; exit 1 ;;
+esac
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 outdir=${BUILD_OUT:-$repo_root/out/fedora}
@@ -277,6 +285,18 @@ if [ "$desktop" = "gnome" ]; then
 	dnf_install install adwaita-mono-fonts adwaita-sans-fonts
 	dnf_install install mesa-dri-drivers mesa-vulkan-drivers
 fi
+if [ "$desktop" = "kde" ]; then
+	# Group/package names follow Fedora 44 KDE Edition as installed on the
+	# reference tablet (plasma-login-manager 6.8, plasma-keyboard 6.8); not
+	# yet exercised by a full run of this script.
+	echo "== installing the KDE Plasma environment (slow under emulation) =="
+	dnf_install install '@^kde-desktop-environment'
+	dnf_install install plasma-login-manager plasma-keyboard
+	# First-run wizard; the user is created below, and autologin would
+	# otherwise land in it.
+	dnf_install remove plasma-setup || true
+	dnf_install install mesa-dri-drivers mesa-vulkan-drivers
+fi
 
 echo "== fixing DNS resolution inside the chroot (needed for the source builds below) =="
 # dnf5 above resolves mirrors.fedoraproject.org from the *outer* host
@@ -309,7 +329,7 @@ dnf_install install \
 	libqmi-devel protobuf-c-devel qrtr-devel xz-devel \
 	python3-devel python3-protobuf
 
-if [ "$desktop" = "gnome" ]; then
+if [ "$graphical" = 1 ]; then
 	echo "== installing native build dependencies (for the camera stack below) =="
 	# libcamera (C++, needs gcc-c++ unlike the C-only builds above) and the
 	# PipeWire libcamera SPA plugin. Package names are Fedora's standard
@@ -351,8 +371,8 @@ downstream libssc pd-mapper hexagonrpcd
 run_chroot /usr/sbin/groupadd -r fastrpc || true
 run_chroot /usr/sbin/useradd -r -g fastrpc -s /usr/sbin/nologin -d / fastrpc || true
 
-if [ "$desktop" = "gnome" ]; then
-	# The Workstation environment installs Fedora's own iio-sensor-proxy
+if [ "$graphical" = 1 ]; then
+	# The Workstation/KDE environment installs Fedora's own iio-sensor-proxy
 	# (kernel IIO backend only). Do NOT dnf-remove it: mutter/gnome-shell
 	# require the package to exist and dnf-removing it cascades the whole
 	# desktop out of the image. Drop just the rpmdb entry -- the
@@ -519,6 +539,14 @@ install -Dm644 "$repo_root/docs/camera-controls.md" \
 cp -a "$repo_root/rootfs/overlay-systemd/." "$rootdir/"
 # Compile the dconf power-policy snippets (etc/dconf/db/*.d) shipped above.
 run_chroot /usr/bin/dconf update || echo "    WARN: dconf update failed (no GNOME?)" >&2
+if [ "$desktop" = "kde" ]; then
+	# System-wide Plasma defaults (/etc/xdg, autostart masks, plasmalogin
+	# autologin); see rootfs/overlay-kde/ and docs/distro-porting.md.
+	cp -a "$repo_root/rootfs/overlay-kde/." "$rootdir/"
+	find "$rootdir/etc/systemd/user" -name README.gts9 -delete
+	sed -i "s/^User=.*/User=$build_user/" \
+		"$rootdir/etc/plasmalogin.conf.d/20-gts9-autologin.conf"
+fi
 # WirePlumber 0.5 uses the replacement SPA-JSON camera rules.
 rm -f "$rootdir/usr/share/wireplumber/main.lua.d/51-gts9-camera-backends.lua"
 # Old overlays installed hooks in a directory Fedora systemd never reads.
@@ -610,6 +638,11 @@ echo "== enabling services =="
 if [ "$desktop" = "gnome" ]; then
 	run_chroot /usr/bin/systemctl enable gdm >/dev/null 2>&1 \
 		|| echo "    WARN: gdm not found" >&2
+elif [ "$desktop" = "kde" ]; then
+	run_chroot /usr/bin/systemctl enable plasmalogin >/dev/null 2>&1 \
+		|| echo "    WARN: plasmalogin not found" >&2
+fi
+if [ "$graphical" = 1 ]; then
 	run_chroot /usr/bin/systemctl set-default graphical.target >/dev/null 2>&1 || true
 	run_chroot /usr/bin/firewall-offline-cmd --add-service=ssh >/dev/null 2>&1 \
 		|| echo "    WARN: could not allow ssh in the firewall" >&2

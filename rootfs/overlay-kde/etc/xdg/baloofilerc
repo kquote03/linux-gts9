@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT
+# File indexing off by default: baloo_file's crawl and content extraction
+# cost RAM, CPU and storage I/O on a 6.6 GiB tablet.  Re-enable in System
+# Settings > Search > File Search.
+[Basic Settings]
+Indexing-Enabled=false
