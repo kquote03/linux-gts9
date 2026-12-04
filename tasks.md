@@ -10,7 +10,7 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 - [x] Commit pending Session 28/29 work, ignore kbuild artifacts
 - [x] `scripts/push-overlay.sh` (push overlays to the live tablet)
 - [x] `GTS9_DESKTOP=kde` path in `scripts/build-fedora-rootfs.sh`, `rootfs/overlay-kde/`
-- [ ] Fresh verified boot-set backup before the first flash (BLOCKED: tablet asleep/unreachable)
+- [x] Fresh verified boot-set backup before the first flash (`backups/boot-set-20261205-twrp-pre-session31/`, identical to the Fedora-side capture)
 
 ## A. Accelerated Windows ARM VM (top priority)
 - [-] A1 Research: SM8550/Gunyah devices with EL2 or unsigned guests — CLOSED: none exist; vendor-confirmed protected-only, floor SM8650+
@@ -24,15 +24,17 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 ## B. Sleep drain and charging
 - [x] Bundle-script cmdline defaults match deployed cmdline-A; lowpower profile added
 - [~] lowpower cmdline profile ready (stepwise drop) — needs flash
-- [~] qcrypto disabled, PCIe diagnostic patch, touch PM (geni_i2c -13) — in source, needs flash; new lead: xo.lvl never written
-- [~] geni_i2c -13 on resume — touch PM callbacks added, needs flash
+- [x] qcrypto disabled (kernel #7: no qce driver bound); PCIe diagnostic live (WLAN link kept up in suspend, ath11k D3hot); new lead: xo.lvl never written
+- [x] geni_i2c -13 on resume — fixed by touch PM callbacks (337 per boot on #6 → 0 on #7)
 - [ ] cxsd/aosd/ddr counters non-zero across suspend
 - [ ] Multi-hour battery-only drain measurement (charger-input disable knob + rtcwake)
 - [x] KDE idle policy applied (Wi-Fi powersave left off; no SoC driver for PPD/tuned)
-- [~] Charging: input_disable knob, watchdog service, AICL, pump gate relaxed — in source, needs flash; AFC deferred (needs MUIC irqs)
+- [~] Charging: input_disable knob (/sys/bus/i2c/devices/2-0049/input_disable), watchdog service, AICL, pump gate — flashed (#7), rate on a real charger not yet measured; AFC deferred (needs MUIC irqs)
+
+- [~] Wi-Fi firmware (WLAN.HSP.2.0) wedges across suspend/resume: every WMI command times out, no RDDM, no recovery (two boots on #6, 2026-12-04) — agent investigating
 
 ## C. Responsiveness
-- [x] zram zstd 1.5x + swappiness 150 + page-cluster 0, swappiness=1 removed (applied live)
+- [x] zram zstd 1.5x + swappiness 150 + page-cluster 0, swappiness=1 removed (applied live; 9.7G zram confirmed after reboot)
 - [x] systemd-oomd policy applied; MGLRU min_ttl_ms left 0 (higher values OOM-killed with swap free)
 - [x] Background services trimmed (applied live)
 - [x] gts9wifi-audio-init moved to sound.target; boot 45.7->22.1 s
@@ -40,21 +42,19 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 - [x] Before/after measured (out/perf-20261130/); re-measure after clean reboot
 
 ## D. Camera
-- [x] Boot-time focus udev rule removed (needs flash to confirm click gone)
-- [~] dw9808 soft landing + deferred init — in source, needs flash
-- [~] Rear eeprom@58 node + dump-camera-eeprom.py — in source, needs flash
+- [x] Boot-time focus udev rule removed (also moved off the live rootfs — push-overlay never deletes); click-gone confirmation pending by ear
+- [~] dw9808 soft landing + deferred init — module installed on device (#7), click by ear pending
+- [x] Rear eeprom@58 node — at24 11-0058 32 KiB read-only detected on #7; dump + calibration analysis pending
 - [~] DPC libcamera patch 0009 (ASan-tested offline) — needs flash + dark-frame test
 
 ## E. Pick-up-and-use
 - [x] Power button = sleep (verified live); lock-on-resume config applied, return-locked UNVERIFIED
 - [~] Autologin verified live; PIN not set (user runs `sudo passwd x716b`); on-screen keypad unverified
-- [~] Hall SW_LID gpio107 in DTS — needs flash
+- [x] Hall SW_LID gpio107 — works on #7 (LidClosed=false with cover open); logind now ignores the lid (boot-time suspend hang), PowerDevil LidAction=1 handles it in-session
 - [~] Auto-rotate root-caused (SSC QMI never publishes + wrong iio-sensor-proxy build); KDE branch rebuilds libssc; not fixed
 - [ ] Iris hardware video decode — not started
 - [~] Touch env/scale defaults in overlay-kde — partially verified
 
-## Blocked on hardware (tablet asleep, USB link down on resume — press side key)
-- Flash a test kernel (sleep/charging/camera/hall) after the `docs/boot-strategy.md` backup
-- Run the EL2-exit probe (A4) once reachable
+## Still needs the user
 - Set the numeric PIN: `sudo passwd x716b`
-- Reboot to apply zram 1.5x; confirm lock-on-resume and the lock-screen keypad
+- Listen for the camera click across a few cold boots; confirm lock-on-resume + lock-screen keypad
