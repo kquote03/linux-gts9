@@ -6311,3 +6311,51 @@ reboot to confirm. Commits this session (branched, merged `--no-ff` to
 `main`, pushed per `AGENTS.md`): session records + `tasks.md`;
 `feature/perf-and-kde-ux`; `feature/camera-softlanding-and-dpc`;
 `feature/sleep-charging-and-hall`; `research/gunyah-el2-exit-probe`.
+
+
+## Session 31 — 2026-12-05 — Test kernel #7 flashed (sleep/charging/camera/hall); boot-time lid suspend fixed; Wi-Fi hang found
+
+**Build.** `BUILD_OUT=out/kernel-optimized nix develop --command bash scripts/build-mainline-kernel.sh`
+(baseline profile, release `7.2.0-x716-opt-baseline-dirty`, build #7; Image sha256
+05e11d1d…, DTB 01099a92…). Module signing key unchanged (signing_key.pem from 2026-09-27),
+so every module already on the rootfs still loads.
+
+**Packaging without the bundle script.** Repacked against the *deployed* images instead of
+rebuilding ramdisks: `vendor_boot` = deployed vendor ramdisk + deployed vendor cmdline
+(cmdline-A) + new DTB; `boot` = gzip(Image) + new DTB, same header as deployed. Recipe
+check: repacking the unpacked live images reproduces them byte-for-byte except the AVB
+vbmeta salt/digest (verification is off). **Gotcha:** a freshly built DTB carries the
+placeholder `local-bd-address`; the real one was copied in from the deployed DTB with
+`fdtput -t bx … /soc@0/geniqup@8c0000/serial@898000/bluetooth local-bd-address`. After
+that, the DTB differs from the deployed one only by: crypto@1dfa000 disabled, rear
+eeprom@58, hall pinctrl + switch-lid.
+
+**Flash.** Backups: `backups/boot-set-20261204-pre-session31-fedora-live/` (sudo dd from
+Fedora) and `backups/boot-set-20261205-twrp-pre-session31/` (scripts/backup-boot-set.sh);
+identical hashes. `flash-boot-set.sh` wrote boot (16c2e247…) + vendor_boot (ac750744…),
+readback OK. New `dw9808_vcm.ko.zst` installed into /lib/modules (old copy in
+/root/dw9808_vcm.ko.zst.pre-session31). The boot-time lens udev rule was still on the
+rootfs (push-overlay.sh never deletes) — moved to /root/62-gts9-rear-camera-focus.rules.disabled.
+
+**Results on #7.** Display, touch, S Pen, Wi-Fi, BT (real address kept), audio, charging
+(SDP 5 V/500 mA, +577 mA into the pack), zram 9.7 G all fine. geni_i2c `-13` resume burst
+337 → 0 (touch PM callbacks work). No qce driver bound. at24 11-0058 32 KiB read-only
+EEPROM present; dw9808/hi1337 loaded. gpio-keys exposes SW_LID; LidClosed=false with the
+cover open (gpio107 high, active-low). The 6 runtime-PM "Attempt to enable runtime PM when
+it is blocked" traces (lpi pinctrl, va_macro) also appear on #6 — pre-existing.
+
+**Boot-time lid suspend (regression, fixed).** The first boot of #7 lasted ~8 s: logind
+started, began watching gpio-keys, and 20 ms later logged `Suspending...` with no "Lid
+closed"/"Power key" message — the non-edge path for a lid already closed at startup.
+That deep suspend ran before gts9wifi-panel-coldboot-recover, the resume hung, the board
+reset, and the second boot came up normally (lid open). Fix: logind ignores the lid
+(HandleLidSwitch*=ignore in 20-gts9-powerkey.conf); PowerDevil (LidAction=1) sleeps on
+cover close inside Plasma. Applied live, `systemctl reload systemd-logind`. Whether the
+cover was physically closed during that boot is not known.
+
+**Wi-Fi firmware hang (open, both #6 boots on 2026-12-04).** Samsung WLAN.HSP.2.0.c11-00358.
+After a suspend/resume, `failed to abort scan: -110` then every WMI command times out
+(`wmi command 16387/28680/12291 timeout`, PMF QOS, MGMT_TX); no RDDM, no ath11k recovery,
+Wi-Fi dead until a manual power cycle of the chip. The PCIe diagnostic shows the WLAN link
+is kept up in suspend with ath11k in D3hot (MEM vote 1 kBps) — firmware stays live across
+deep sleep. Handed to an investigation agent.

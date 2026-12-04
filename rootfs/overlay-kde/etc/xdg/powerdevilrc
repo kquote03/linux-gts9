@@ -4,7 +4,9 @@
 # changes in System Settings still wins.
 #
 # PowerButtonAction / AutoSuspendAction: 0 = nothing, 1 = sleep (suspend to
-# RAM), 32 = lock screen, 64 = turn off screen.  The session is locked
+# RAM), 32 = lock screen, 64 = turn off screen.  LidAction uses the same
+# values; logind ignores the lid (logind.conf.d/20-gts9-powerkey.conf), so
+# PowerDevil is the only thing that sleeps the tablet on cover close.  The session is locked
 # before every suspend by kscreenlocker (LockOnResume, /etc/xdg/kscreenlockerrc).
 
 [AC][Display]
@@ -16,6 +18,7 @@ TurnOffDisplayIdleTimeoutWhenLockedSec=30
 LockBeforeTurnOffDisplay=true
 
 [AC][SuspendAndShutdown]
+LidAction=1
 AutoSuspendAction=0
 PowerButtonAction=1
 SleepMode=1
@@ -29,6 +32,7 @@ TurnOffDisplayIdleTimeoutWhenLockedSec=15
 LockBeforeTurnOffDisplay=true
 
 [Battery][SuspendAndShutdown]
+LidAction=1
 AutoSuspendAction=1
 AutoSuspendIdleTimeoutSec=300
 PowerButtonAction=1
@@ -43,6 +47,7 @@ TurnOffDisplayIdleTimeoutWhenLockedSec=15
 LockBeforeTurnOffDisplay=true
 
 [LowBattery][SuspendAndShutdown]
+LidAction=1
 AutoSuspendAction=1
 AutoSuspendIdleTimeoutSec=120
 PowerButtonAction=1
