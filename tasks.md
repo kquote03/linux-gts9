@@ -28,7 +28,7 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 - [x] geni_i2c -13 on resume — fixed by touch PM callbacks (337 per boot on #6 → 0 on #7)
 - [ ] cxsd/aosd/ddr counters non-zero across suspend
 - [ ] Multi-hour battery-only drain measurement (charger-input disable knob + rtcwake)
-- [x] KDE idle policy applied (Wi-Fi powersave left off; no SoC driver for PPD/tuned)
+- [x] Idle dim/screen-off/suspend and idle auto-lock left at KDE defaults for the user to configure (user choice 2026-12-05); only power key, lid and lock-on-resume are set
 - [~] Charging: input_disable knob (/sys/bus/i2c/devices/2-0049/input_disable), watchdog service, AICL, pump gate — flashed (#7), rate on a real charger not yet measured; AFC deferred (needs MUIC irqs)
 
 - [~] Wi-Fi firmware (WLAN.HSP.2.0) wedges across suspend/resume: every WMI command times out, no RDDM, no recovery (two boots on #6, 2026-12-04) — agent investigating
@@ -50,7 +50,7 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 ## E. Pick-up-and-use
 - [x] Power button = sleep (verified live); lock-on-resume config applied, return-locked UNVERIFIED
 - [~] Autologin verified live; PIN not set (user runs `sudo passwd x716b`); on-screen keypad unverified
-- [x] Hall SW_LID gpio107 — works on #7 (LidClosed=false with cover open); logind now ignores the lid (boot-time suspend hang), PowerDevil LidAction=1 handles it in-session
+- [x] Hall SW_LID gpio107 — works on #7 (LidClosed=false with cover open); logind ignores the lid (boot-time suspend hang) and PowerDevil LidAction=0: the cover never sleeps the tablet for now (user choice)
 - [~] Auto-rotate root-caused (SSC QMI never publishes + wrong iio-sensor-proxy build); KDE branch rebuilds libssc; not fixed
 - [ ] Iris hardware video decode — not started
 - [~] Touch env/scale defaults in overlay-kde — partially verified
