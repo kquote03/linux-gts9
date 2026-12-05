@@ -50,11 +50,11 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 
 ## E. Pick-up-and-use
 - [x] Power button = sleep (verified live); lock-on-resume config applied, return-locked UNVERIFIED
-- [~] Autologin verified live; numeric PIN set (2026-12-05); lock screen showed full QWERTY, so the password field now carries a digits hint (gts9-lockscreen-pin-keypad, re-applied on plasma-workspace updates) — number pad on wake unverified
+- [x] Autologin verified live; numeric PIN set; lock screen shows the on-screen number pad (digits hint via gts9-lockscreen-pin-keypad, re-applied on plasma-workspace updates; user-confirmed 2026-12-05)
 - [x] Hall SW_LID gpio107 — works on #7 (LidClosed=false with cover open); logind ignores the lid (boot-time suspend hang) and PowerDevil LidAction=0: the cover never sleeps the tablet for now (user choice)
 - [~] Auto-rotate root-caused (SSC QMI never publishes + wrong iio-sensor-proxy build); KDE branch rebuilds libssc; not fixed
 - [ ] Iris hardware video decode — not started
 - [~] Touch env/scale defaults in overlay-kde — partially verified
 
 ## Still needs the user
-- Listen for the camera click across a few cold boots; confirm lock-on-resume + lock-screen keypad
+- Listen for the camera click across a few cold boots
