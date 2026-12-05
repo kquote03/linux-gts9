@@ -6527,3 +6527,43 @@ Real reboot (kernel #9): the restore unit set the clock at 6.78 s into boot to
 the host's time; chronyd synced ~25 s later with a 7.9 ms correction.  Boot
 log lines before the restore still carry 2026-10-18 04:00 (kernel and early
 sysinit run before /var is available).
+
+## Session 31 addendum — 2026-12-05 — BLE keyboard does not reconnect after sleep; `gts9-bt-trust`
+
+**Symptom.** The user's paired BLE keyboard (with touchpad, HID over GATT,
+static random address; vendor 0x21CE) stayed disconnected after the tablet
+slept or rebooted; it came back only after the keyboard itself had slept.
+
+**Not trust.** The keyboard (and every other paired device) was already
+`Trusted`/`WakeAllowed`; at bluetoothd startup BlueZ adds it to the LE
+accept list with "Auto-connect remote device", and passive scanning runs with
+"Ignore not in accept list".  The host side is correct.
+
+**Cause (btmon).** On suspend the kernel disconnects every link ("terminated
+by local host for suspend", HCI reason 0x15).  The keyboard answers ~10 ms
+later with ADV_DIRECT_IND to the tablet, after the controller has been put in
+its suspend scan state; the report is held and dropped, and Bluetooth cannot
+wake this host (no host-wake line in the DT; the GENI UART is not a wakeup
+source).  After that failed reconnect the keyboard *changes address to its
+own address + 1* and advertises there (ADV_IND, LE Limited Discoverable),
+which the accept-list filter ignores.  Observed: …:13 → …:14 → …:15 → …:16
+across successive failed reconnects; after its own sleep it returned to …:13.
+Connecting to the new address with the original bond works: the keyboard
+uses the same LTK under every address (encryption up, HID input devices
+created).
+
+**Fix: `gts9-bt-trust`** (`rootfs/overlay-common/usr/bin/`).
+`gts9-bt-trust ADDRESS` pairs if needed, trusts, sets WakeAllowed and
+connects; `--list` shows paired devices; `--untrust` reverses trust.
+`sudo gts9-bt-trust --aliases N ADDRESS` copies the stored pairing to the
+next N addresses (last byte + 1..N, aliased "<name> (alt NN)") and restarts
+bluetoothd once; BlueZ then auto-connects HoG devices on every copy, so the
+tablet picks the keyboard up on whatever address it hops to.  The copies
+carry the original LTK, so only the real keyboard can use them.
+
+**Verified on the tablet** with `--aliases 7` (…:13 to …:1A): the
+keyboard, sitting on …:16 at the time, auto-connected within 1 s of the
+bluetoothd restart; the user then confirmed reconnection "almost
+immediately" after a power-button sleep/wake cycle.  Open: how far the
+keyboard hops before it wraps or resets (seen up to +3); widen N if it ever
+goes past the range.
