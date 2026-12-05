@@ -1,0 +1,37 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# Reboot the tablet when msm GPU recovery has deadlocked.
+#
+# On v7.2 (kernel #9) a GPU hang whose recovery takes a CP page fault
+# deadlocks: recover_worker holds gpu->lock and waits forever in
+# a6xx_gmu_set_oob() for a fault devcoredump that the SMMU fault handler
+# cannot take without gpu->lock (docs/porting-log.md, Session 32 GPU
+# hang; fixed by kernel/patches/msm-gpu-0002-recovery-no-coredump-wait.patch).
+# The display stays frozen, kwin is stuck in D state and "systemctl reboot"
+# hangs, so the only way out is a forced restart.  The kernel's hung-task
+# detector names the stuck gpu-worker thread after 120 s; when it does,
+# sync, remount read-only and reboot through sysrq.  A gpu-worker blocked
+# for 120 s means the GPU is gone for this boot either way.
+#
+# GTS9_GPU_WATCHDOG_DRYRUN=1 only logs (for testing with /dev/kmsg).
+set -u
+
+journalctl -k -f -n 0 -o cat | while IFS= read -r line; do
+	case $line in
+	*"task gpu-worker:"*"blocked for more than"*) ;;
+	*) continue ;;
+	esac
+	echo "gts9-gpu-hang-watchdog: GPU recovery deadlocked ($line); rebooting in 10 s"
+	if [ "${GTS9_GPU_WATCHDOG_DRYRUN:-0}" = 1 ]; then
+		echo "gts9-gpu-hang-watchdog: dry run, not rebooting"
+		continue
+	fi
+	sleep 10	# let journald write the hung-task report
+	echo 1 > /proc/sys/kernel/sysrq
+	echo s > /proc/sysrq-trigger
+	sleep 3
+	echo u > /proc/sysrq-trigger
+	sleep 2
+	echo b > /proc/sysrq-trigger
+done

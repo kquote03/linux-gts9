@@ -18,3 +18,29 @@ disable abrt-xorg.service
 disable plocate-updatedb.timer
 # dnf metadata refresh; Discover/PackageKit fetch on demand.
 disable dnf-makecache.timer
+# The 5G modem is not brought up by this port (no mpss remoteproc in the DT;
+# rmtfs is masked for the same reason in build-fedora-rootfs.sh).
+disable ModemManager.service
+# journald already keeps a persistent journal (10-gts9-persist.conf); rsyslog
+# only duplicates it to /var/log/messages (~35 MiB resident).
+disable rsyslog.service
+disable atd.service
+# No NFS: nfs-client.target pulls in auth-rpcgss-module, gssproxy and
+# rpc-statd-notify at every boot.
+disable nfs-client.target
+# No LVM, md RAID or iSCSI on this device.
+disable lvm2-monitor.service
+disable lvm2-lvmpolld.socket
+disable dm-event.socket
+disable mdmonitor.service
+disable raid-check.timer
+disable iscsi-onboot.service
+disable iscsi-starter.service
+disable iscsid.socket
+disable iscsiuio.socket
+# Dual-GPU switching daemon; one GPU here (~60 MiB charged to its cgroup).
+disable switcheroo-control.service
+# Waydroid on demand: waydroid ships a D-Bus activation file
+# (id.waydro.Container.service, SystemdService=waydroid-container.service), so
+# the first "waydroid session start" / app launch starts the container.
+disable waydroid-container.service

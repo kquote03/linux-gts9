@@ -168,6 +168,15 @@ apply_unless 'firmware node on the terminal bridge' \
 apply_unless 'defer_hpd_until_resume' \
 	drivers/gpu/drm/msm/dp/dp_drm.h msm-dp-defer-oob-hpd-until-resume.patch
 
+# drm/msm GPU hang (Session 32): (1) upstream post-v7.2 a6xx GMU fixes,
+# squashed (incl. d9108bfdb746 stale RPMh votes after suspend); (2) the
+# on-list fix for the a6xx_recover / fault-devcoredump ABBA deadlock.
+# (2) applies on top of (1). See each patch header.
+apply_unless 'a6xx_gmu_scales_bw' \
+	drivers/gpu/drm/msm/adreno/a6xx_gmu.c msm-gpu-0001-a6xx-gmu-upstream-fixes.patch
+apply_unless 'recovery_in_progress' \
+	drivers/gpu/drm/msm/msm_gpu.h msm-gpu-0002-recovery-no-coredump-wait.patch
+
 # ASoC: qcom: sc8280xp -- AudioReach programs the LPASS side of MI2S but
 # never tells the codec side its bit-clock rate or format; without this,
 # an MI2S codec (our CS35L45 amplifiers) keeps its reset-default format
@@ -248,6 +257,12 @@ apply_unless 'ath11k_core_fw_stall_recover' \
 # -resource-dir, see shell.nix -- bare clang-unwrapped doesn't auto-find its
 # own builtin headers like arm_neon.h on NixOS). Confirmed both by
 # reproducing the failures with only the environment-exported form set.
+# Profile-specific compiler flags are appended to (never replace) the
+# environment KCFLAGS, which carries shell.nix's -resource-dir.
+profile=${KERNEL_PROFILE:-baseline}
+case $profile in
+	opt10) KCFLAGS="${KCFLAGS:+$KCFLAGS }-mtune=cortex-a715" ;;
+esac
 make_args=(ARCH=arm64 LLVM=1 HOSTCC=cc HOSTCXX=c++ "KCFLAGS=${KCFLAGS:-}" O="$outdir")
 
 echo "== installing board DTS into the kernel tree =="
@@ -488,7 +503,6 @@ echo "== defconfig =="
 make -C "$kdir" "${make_args[@]}" defconfig
 
 # Generate one explicit profile; do not allow arbitrary silent overrides.
-profile=${KERNEL_PROFILE:-baseline}
 python3 "$repo_root/scripts/kernel-optimization-profile.py" "$profile" \
     "$repo_root/kernel/config/config-x716-optimized.fragment" "$outdir/optimization.fragment"
 echo "== merging config fragments =="

@@ -1,0 +1,12 @@
+[Unit]
+Description=Reboot when msm GPU recovery deadlocks (frozen display)
+Documentation=file:///usr/libexec/gts9-gpu-hang-watchdog
+After=systemd-journald.service
+
+[Service]
+ExecStart=/usr/libexec/gts9-gpu-hang-watchdog
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
