@@ -640,12 +640,7 @@ if [ "$desktop" = "gnome" ]; then
 		|| echo "    WARN: gdm not found" >&2
 elif [ "$desktop" = "kde" ]; then
 	run_chroot /usr/bin/systemctl enable plasmalogin >/dev/null 2>&1 \
-		|| echo "    WARN: plasmalogin not found" >&2
-	# Number pad for the PIN on the lock screen (rootfs/overlay-kde).
-	run_chroot /usr/bin/systemctl enable gts9-lockscreen-pin-keypad.service \
-		gts9-lockscreen-pin-keypad.path >/dev/null 2>&1 \
-		|| echo "    WARN: gts9-lockscreen-pin-keypad units not found" >&2
-fi
+		|| echo "    WARN: plasmalogin not found" >&2fi
 if [ "$graphical" = 1 ]; then
 	run_chroot /usr/bin/systemctl set-default graphical.target >/dev/null 2>&1 || true
 	run_chroot /usr/bin/firewall-offline-cmd --add-service=ssh >/dev/null 2>&1 \
