@@ -1,0 +1,107 @@
+X716: let the WLAN Root Port reach D3, so system suspend takes the WLAN link to L2
+
+docs/porting-log.md, Session 31 addendum.  The pcie-qcom suspend diagnostic
+showed every suspend keeping the link up with the Root Port "in unknown"
+(still D0) and ath11k in D3hot.  The DWC Root Port advertises Hot-Plug
+Capable in SLTCAP; with CONFIG_HOTPLUG_PCI_PCIE unset, pciehp_is_native() is
+false and pci_bridge_d3_possible() refuses D3 for "firmware-owned" hotplug
+ports, so the Root Port never leaves D0 and pci_host_common_d3cold_possible()
+fails.  Result: PHY, clocks, endpoint power (pwrctrl) and a 1 kBps DDR vote
+stay on through every deep sleep.
+
+A Root Port whose downstream device is described in DT (here wifi@0 under
+pcie@0) is soldered, not a hotplug slot.  Clear HPC/HPS in that case so the
+existing v7.2 D3cold path runs: PME_Turn_Off -> L2, PERST# asserted,
+PHY/clocks/controller off, ICC votes dropped; resume re-inits and ath11k's
+resume_early boots the firmware as it already does.
+
+The endpoint itself is kept powered (pwrctrl off/on skipped): it is a
+WLAN+BT combo chip and BT stays in use across suspend.  With the pwrctrl
+power-off in place, WLAN_EN toggling under a live BT half lost Bluetooth
+once in 38 cycles (hci0 command timeouts after resume, unrecoverable
+without a reboot).  Android's cnss2 also keeps WLAN_EN up and only takes
+the link down.  ath11k still powers the firmware down (MHI off + SoC reset)
+in suspend_late, as before.
+
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -292,6 +292,7 @@
+ 	struct list_head ports;
+ 	struct gpio_desc *reset;
+ 	bool use_pm_opp;
++	bool keep_ep_power;	/* X716: soldered endpoint, see clear_slot_hpc */
+ };
+ 
+ #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
+@@ -377,6 +378,52 @@
+ 	dw_pcie_dbi_ro_wr_dis(pci);
+ }
+ 
++/*
++ * X716: the DWC Root Port advertises Hot-Plug Capable in SLTCAP.  Without
++ * CONFIG_HOTPLUG_PCI_PCIE that makes pci_bridge_d3_possible() treat it as a
++ * firmware-owned hotplug slot, so the Root Port never leaves D0 in system
++ * suspend, pci_host_common_d3cold_possible() fails, and the link, PHY,
++ * clocks, endpoint power and a 1 kBps DDR vote all stay up while asleep.
++ * A Root Port whose downstream device is described in DT (soldered WLAN)
++ * is not a hotplug slot: drop the capability so it can reach D3/L2.
++ *
++ * Such an endpoint is also kept powered across system suspend (link in L2,
++ * PERST# asserted, controller/PHY/clocks/ICC off): on the X716B it is a
++ * WLAN+BT combo chip whose BT half stays in use, and toggling WLAN_EN
++ * under a live BT half lost Bluetooth once in 38 cycles.  Android's cnss2
++ * likewise keeps WLAN_EN up and only takes the link down.
++ */
++static void qcom_pcie_clear_slot_hpc(struct dw_pcie *pci)
++{
++	struct qcom_pcie *pcie = to_qcom_pcie(pci);
++	struct device_node *child;
++	bool soldered = false;
++	u16 offset;
++	u32 val;
++
++	for_each_available_child_of_node_scoped(pci->dev->of_node, port) {
++		if (!of_node_is_type(port, "pci"))
++			continue;
++		child = of_get_next_available_child(port, NULL);
++		if (child) {
++			soldered = true;
++			of_node_put(child);
++		}
++	}
++	if (!soldered)
++		return;
++
++	pcie->keep_ep_power = true;
++
++	offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
++
++	dw_pcie_dbi_ro_wr_en(pci);
++	val = readl(pci->dbi_base + offset + PCI_EXP_SLTCAP);
++	val &= ~(PCI_EXP_SLTCAP_HPC | PCI_EXP_SLTCAP_HPS);
++	writel(val, pci->dbi_base + offset + PCI_EXP_SLTCAP);
++	dw_pcie_dbi_ro_wr_dis(pci);
++}
++
+ static void qcom_pcie_configure_dbi_base(struct qcom_pcie *pcie)
+ {
+ 	struct dw_pcie *pci = pcie->pci;
+@@ -1393,6 +1440,7 @@
+ 	}
+ 
+ 	qcom_pcie_clear_aspm_l0s(pcie->pci);
++	qcom_pcie_clear_slot_hpc(pcie->pci);
+ 	dw_pcie_remove_capability(pcie->pci, PCI_CAP_ID_MSIX);
+ 	dw_pcie_remove_ext_capability(pcie->pci, PCI_EXT_CAP_ID_DPC);
+ 
+@@ -1431,6 +1479,10 @@
+ 
+ 	qcom_pcie_perst_assert(pcie);
+ 
++	/* Also skips the matching power-on in qcom_pcie_host_init() on resume. */
++	if (pcie->keep_ep_power)
++		pci->pp.skip_pwrctrl_off = true;
++
+ 	if (!pci->pp.skip_pwrctrl_off) {
+ 		/*
+ 		 * No need to destroy pwrctrl devices as this function only

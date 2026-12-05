@@ -26,12 +26,13 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 - [~] lowpower cmdline profile ready (stepwise drop) — needs flash
 - [x] qcrypto disabled (kernel #7: no qce driver bound); PCIe diagnostic live (WLAN link kept up in suspend, ath11k D3hot); new lead: xo.lvl never written
 - [x] geni_i2c -13 on resume — fixed by touch PM callbacks (337 per boot on #6 → 0 on #7)
-- [ ] cxsd/aosd/ddr counters non-zero across suspend
+- [ ] cxsd/aosd/ddr counters non-zero across suspend (WLAN link/PCIe votes ruled out on #9: still 0)
 - [ ] Multi-hour battery-only drain measurement (charger-input disable knob + rtcwake)
 - [x] Idle dim/screen-off/suspend and idle auto-lock left at KDE defaults for the user to configure (user choice 2026-12-05); only power key, lid and lock-on-resume are set
 - [~] Charging: input_disable knob (/sys/bus/i2c/devices/2-0049/input_disable), watchdog service, AICL, pump gate — flashed (#7), rate on a real charger not yet measured; AFC deferred (needs MUIC irqs)
 
-- [~] Wi-Fi firmware (WLAN.HSP.2.0) wedges across suspend/resume: every WMI command times out, no RDDM, no recovery (two boots on #6, 2026-12-04) — agent investigating
+- [x] Wi-Fi firmware (WLAN.HSP.2.0) wedge: not caused by suspend (also hits while awake; suspend cleared it). ath11k now restarts the firmware on a lost scan abort / WMI credit stall (test hook verified on #9); the trigger itself was not reproduced locally; stock Gen2/no-L0s link config left as a lead
+- [x] WLAN PCIe link now goes to L2 with controller/PHY/ICC off in every suspend (Root Port no longer advertises hotplug; endpoint power kept for BT): 27/27 cycles on #9, Wi-Fi + BT fine; aosd/cxsd/ddr still 0
 
 ## C. Responsiveness
 - [x] zram zstd 1.5x + swappiness 150 + page-cluster 0, swappiness=1 removed (applied live; 9.7G zram confirmed after reboot)
