@@ -50,12 +50,11 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 
 ## E. Pick-up-and-use
 - [x] Power button = sleep (verified live); lock-on-resume config applied, return-locked UNVERIFIED
-- [~] Autologin verified live; PIN not set (user runs `sudo passwd x716b`); on-screen keypad unverified
+- [~] Autologin verified live; numeric PIN set (2026-12-05); on-screen keypad unverified
 - [x] Hall SW_LID gpio107 — works on #7 (LidClosed=false with cover open); logind ignores the lid (boot-time suspend hang) and PowerDevil LidAction=0: the cover never sleeps the tablet for now (user choice)
 - [~] Auto-rotate root-caused (SSC QMI never publishes + wrong iio-sensor-proxy build); KDE branch rebuilds libssc; not fixed
 - [ ] Iris hardware video decode — not started
 - [~] Touch env/scale defaults in overlay-kde — partially verified
 
 ## Still needs the user
-- Set the numeric PIN: `sudo passwd x716b`
 - Listen for the camera click across a few cold boots; confirm lock-on-resume + lock-screen keypad
