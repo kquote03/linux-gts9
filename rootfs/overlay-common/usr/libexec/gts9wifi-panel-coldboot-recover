@@ -25,9 +25,21 @@ if ! grep -qw platform "$PM_TEST"; then
 	exit 0
 fi
 
+# Optional shorter platform-test wait (the unit sets GTS9_PM_TEST_DELAY).
+PM_TEST_DELAY=/sys/module/suspend/parameters/pm_test_delay
+old_delay=
+if [ -n "${GTS9_PM_TEST_DELAY:-}" ] && [ -w "$PM_TEST_DELAY" ]; then
+	old_delay=$(cat "$PM_TEST_DELAY")
+	echo "$GTS9_PM_TEST_DELAY" > "$PM_TEST_DELAY"
+	log "platform test wait $GTS9_PM_TEST_DELAY s (was $old_delay s)"
+fi
+
 restore_pm_test()
 {
 	echo none > "$PM_TEST" 2>/dev/null || true
+	if [ -n "$old_delay" ]; then
+		echo "$old_delay" > "$PM_TEST_DELAY" 2>/dev/null || true
+	fi
 }
 trap restore_pm_test EXIT INT TERM
 

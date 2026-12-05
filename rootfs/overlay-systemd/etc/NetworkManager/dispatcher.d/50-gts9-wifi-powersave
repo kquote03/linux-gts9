@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# NetworkManager re-applies wifi.powersave on every activation; restore the
+# override set by the active tuned profile (power-saver/performance), if any.
+[ "${2:-}" = up ] || exit 0
+[ -d "/sys/class/net/${1:-}/phy80211" ] || exit 0
+exec /usr/libexec/gts9-wifi-powersave apply "$1"

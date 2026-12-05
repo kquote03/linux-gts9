@@ -60,5 +60,18 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 - [ ] Iris hardware video decode — not started
 - [~] Touch env/scale defaults in overlay-kde — partially verified
 
+## F. Optimization run (Session 32, 2026-12-05)
+- [~] Baseline: scripts/gts9-perf-snapshot.sh, out/perf-20261205/baseline/
+- [x] Power profiles in the KDE battery applet (power-saver / balanced / performance): tuned + tuned-ppd, all three verified over D-Bus (sysfs values applied and reverted); persisted across reboot
+- [ ] GPU devfreq tuning, KWin/Firefox/Vulkan on hardware paths
+- [~] Hardware video decode (iris): GStreamer v4l2h264dec/h265dec/vp9dec verified (playbin3 picks them); mpv only VP9 (Fedora ffmpeg-free has no h264/hevc v4l2m2m); Firefox not yet tested
+- [x] Services trimmed (Waydroid on demand via D-Bus activation verified; ModemManager, rsyslog, atd, ...), THP madvise (applied, survives reboot)
+- [~] Storage: swapfile 9 GB -> 4 GB done (20 GB free); UFS I/O scheduler not yet compared
+- [x] Wi-Fi power save re-measured (out/perf-20261205/wifi-ps/: -230 mW screen-off idle, +~70 ms inbound latency): on only in balanced-on-battery and power-saver
+- [ ] Boot critical path (panel-coldboot-recover, wait-sensor-proxy)
+- [ ] Kernel #10 optimized (ThinLTO, PREEMPT_DYNAMIC/LAZY, RCU_LAZY, TEO, sched_ext) A/B measured
+- [ ] Lowpower cmdline flashed
+- [ ] Before/after summary in out/perf-20261205/summary.md
+
 ## Still needs the user
 - Listen for the camera click across a few cold boots

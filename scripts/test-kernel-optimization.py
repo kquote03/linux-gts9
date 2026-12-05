@@ -31,6 +31,23 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn('KERNEL=="sd', rule)
         self.assertIn("grep -qx 'samsung,gts9-5g'", (ROOT / 'rootfs/overlay-common/usr/libexec/gts9-is-x716').read_text())
 
+    def test_opt10_profile(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'opt10.fragment'
+            subprocess.run([sys.executable, str(ROOT / 'scripts/kernel-optimization-profile.py'), 'opt10',
+                            str(ROOT / 'kernel/config/config-x716-optimized.fragment'), str(out)], check=True)
+            wanted = verify.parse(out)
+            self.assertEqual(wanted['CONFIG_LOCALVERSION'], '"-x716-opt-10"')
+            for key, value in {'CONFIG_PREEMPT': 'y', 'CONFIG_PREEMPT_DYNAMIC': 'y', 'CONFIG_HZ_250': 'y',
+                               'CONFIG_LTO_NONE': 'y', 'CONFIG_CPU_IDLE_GOV_TEO': 'y',
+                               'CONFIG_CPU_IDLE_GOV_MENU': 'y', 'CONFIG_RCU_NOCB_CPU_DEFAULT_ALL': 'y',
+                               'CONFIG_RCU_LAZY': 'y', 'CONFIG_NR_CPUS': '8', 'CONFIG_NUMA': 'n',
+                               'CONFIG_TRANSPARENT_HUGEPAGE_MADVISE': 'y'}.items():
+                self.assertEqual(wanted[key], value, key)
+            self.assertNotIn('LTO_CLANG', out.read_text())
+
 
 if __name__ == '__main__':
     unittest.main()

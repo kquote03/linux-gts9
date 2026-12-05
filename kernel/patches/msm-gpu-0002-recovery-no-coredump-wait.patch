@@ -1,0 +1,121 @@
+drm/msm: don't wait for a fault devcoredump during GPU recovery
+
+Posted to freedreno 2026-11-02 by Nico Angelo Dela Cruz as
+"[PATCH 1/4] drm/msm: fix GPU recovery deadlocks, add a8xx crash dumps"
+(Fixes: 50a0b122cfc8 "drm/msm: Wait for MMU devcoredump when waiting for
+GMU", Cc: stable). Not merged as of 2026-12-05; hand-ported to v7.2 (same
+hunks, offsets only).
+
+This is exactly the X716B deadlock of 2026-12-05 13:31 (out/perf-20261205/
+baseline/gpu-hang/stacks.txt): recover_worker() holds gpu->lock and, from
+the runtime suspend in a6xx_recover(), times out in a6xx_gmu_set_oob() and
+falls into an unbounded wait_for_completion(&fault_coredump_done); the SMMU
+fault handler (irq/39-arm-smmu) has re-armed that completion and is blocked
+on mutex_lock(&gpu->lock) in msm_gpu_fault_crashstate_capture(). kwin then
+blocks in rpm_resume and the display freezes; reboot hangs.
+
+A recovery_in_progress flag (set under gpu->lock by recover_worker) makes
+the fault handler skip the devcoredump during recovery and makes both GMU
+wait loops fall through to their normal timeout handling.
+
+Touches drivers/gpu/drm/msm/{msm_gpu.c,msm_gpu.h,adreno/adreno_gpu.c,
+adreno/a6xx_gmu.c,adreno/a6xx_hfi.c}. Apply after
+msm-gpu-0001-a6xx-gmu-upstream-fixes.patch.
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+index f35d133..cf6add8 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -438,12 +438,15 @@ int a6xx_gmu_set_oob(struct a6xx_gmu *gmu, enum a6xx_gmu_oob_state state)
+ 		if (!ret)
+ 			break;
+ 
+-		if (completion_done(&a6xx_gpu->base.fault_coredump_done))
++		if (completion_done(&a6xx_gpu->base.fault_coredump_done) ||
++		    READ_ONCE(a6xx_gpu->base.base.recovery_in_progress))
+ 			break;
+ 
+ 		/* We may timeout because the GMU is temporarily wedged from
+ 		 * pending faults from the GPU and we are taking a devcoredump.
+-		 * Wait until the MMU is resumed and try again.
++		 * Wait until the MMU is resumed and try again. A fault dump
++		 * cannot complete while recovery holds gpu->lock, so don't
++		 * wait for one then.
+ 		 */
+ 		wait_for_completion(&a6xx_gpu->base.fault_coredump_done);
+ 	} while (true);
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
+index a754af5..9723d3c 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
+@@ -122,12 +122,15 @@ static int a6xx_hfi_wait_for_msg_interrupt(struct a6xx_gmu *gmu, u32 id, u32 seq
+ 		if (!ret)
+ 			break;
+ 
+-		if (completion_done(&a6xx_gpu->base.fault_coredump_done))
++		if (completion_done(&a6xx_gpu->base.fault_coredump_done) ||
++		    READ_ONCE(a6xx_gpu->base.base.recovery_in_progress))
+ 			break;
+ 
+ 		/* We may timeout because the GMU is temporarily wedged from
+ 		 * pending faults from the GPU and we are taking a devcoredump.
+-		 * Wait until the MMU is resumed and try again.
++		 * Wait until the MMU is resumed and try again. A fault dump
++		 * cannot complete while recovery holds gpu->lock, so don't
++		 * wait for one then.
+ 		 */
+ 		wait_for_completion(&a6xx_gpu->base.fault_coredump_done);
+ 	} while (true);
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+index c62c45b..92ff76f 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+@@ -289,7 +289,8 @@ int adreno_fault_handler(struct msm_gpu *gpu, unsigned long iova, int flags,
+ 	struct msm_mmu *mmu = to_msm_vm(gpu->vm)->mmu;
+ 	const char *type = "UNKNOWN";
+ 	bool do_devcoredump = info && (info->fsr & ARM_SMMU_FSR_SS) &&
+-		!READ_ONCE(gpu->crashstate);
++		!READ_ONCE(gpu->crashstate) &&
++		!READ_ONCE(gpu->recovery_in_progress);
+ 	unsigned long irq_flags;
+ 
+ 	/*
+diff --git a/drivers/gpu/drm/msm/msm_gpu.c b/drivers/gpu/drm/msm/msm_gpu.c
+index 9ac7740..0d0f2b7 100644
+--- a/drivers/gpu/drm/msm/msm_gpu.c
++++ b/drivers/gpu/drm/msm/msm_gpu.c
+@@ -474,6 +474,7 @@ static void recover_worker(struct kthread_work *work)
+ 	int i;
+ 
+ 	mutex_lock(&gpu->lock);
++	WRITE_ONCE(gpu->recovery_in_progress, true);
+ 
+ 	DRM_DEV_ERROR(dev->dev, "%s: hangcheck recover!\n", gpu->name);
+ 
+@@ -581,6 +582,7 @@ static void recover_worker(struct kthread_work *work)
+ 	pm_runtime_put(&gpu->pdev->dev);
+ 
+ out_unlock:
++	WRITE_ONCE(gpu->recovery_in_progress, false);
+ 	mutex_unlock(&gpu->lock);
+ 
+ 	msm_gpu_retire(gpu);
+diff --git a/drivers/gpu/drm/msm/msm_gpu.h b/drivers/gpu/drm/msm/msm_gpu.h
+index 6c83b8c..c163b21 100644
+--- a/drivers/gpu/drm/msm/msm_gpu.h
++++ b/drivers/gpu/drm/msm/msm_gpu.h
+@@ -258,6 +258,15 @@ struct msm_gpu {
+ 
+ 	struct msm_gpu_state *crashstate;
+ 
++	/**
++	 * @recovery_in_progress: true while recover_worker() holds @lock, so
++	 * that fault capture and GMU waits don't wait on a fault devcoredump
++	 * that can't complete while recovery holds @lock.  Written with
++	 * WRITE_ONCE() under @lock; readers (the fault handler, GMU wait
++	 * loops) don't hold @lock and use READ_ONCE().
++	 */
++	bool recovery_in_progress;
++
+ 	/* True if the hardware supports expanded apriv (a650 and newer) */
+ 	bool hw_apriv;

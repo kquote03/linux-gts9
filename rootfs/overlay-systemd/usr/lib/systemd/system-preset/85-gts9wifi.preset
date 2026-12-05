@@ -30,7 +30,12 @@ disable gts9wifi-x11-dir-fix.path
 enable chronyd.service
 enable gts9-rtc-offset-restore.service
 enable gts9-rtc-offset-save.timer
+enable gts9-gpu-hang-watchdog.service
 enable gts9wifi-audio-init.service
+# Power profiles for the KDE/GNOME applet: tuned + tuned-ppd with the gts9
+# profiles (/etc/tuned/ppd.conf).
+enable tuned.service
+enable tuned-ppd.service
 enable mnt-vendor-persist.mount
 enable vendor-dsp.mount
 enable vendor-firmware_mnt.mount

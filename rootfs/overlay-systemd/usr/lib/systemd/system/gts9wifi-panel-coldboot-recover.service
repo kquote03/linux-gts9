@@ -6,6 +6,13 @@ After=local-fs.target
 Before=display-manager.service
 
 [Service]
+# Seconds the kernel waits inside the platform test with every device
+# suspended (/sys/module/suspend/parameters/pm_test_delay, kernel default 5).
+# The recovery comes from the device suspend/resume callbacks, not from the
+# wait, and this unit is on graphical.target's critical path (10.4 s on
+# 2026-12-05, of which 5 s was this wait).  If the panel ever stays dark
+# after a cold boot, raise it with a drop-in: Environment=GTS9_PM_TEST_DELAY=5
+Environment=GTS9_PM_TEST_DELAY=1
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=/bin/sleep 2

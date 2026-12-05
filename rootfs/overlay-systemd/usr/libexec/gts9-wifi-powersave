@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# Wi-Fi power save for the active tuned profile.
+#   gts9-wifi-powersave on|off   force it (remembered in /run until "nm")
+#   gts9-wifi-powersave nm       forget the override, apply NetworkManager's
+#                                wifi.powersave (2 = off, 3 = on)
+#   gts9-wifi-powersave apply [IFACE]
+#                                re-apply a remembered override (called by
+#                                the NetworkManager dispatcher after every
+#                                Wi-Fi connect, because NM re-applies its
+#                                own wifi.powersave on each activation)
+set -eu
+
+state=/run/gts9/wifi-powersave
+mode=${1:-}
+only=${2:-}
+
+case $mode in
+on|off)
+	mkdir -p "${state%/*}"
+	echo "$mode" >"$state"
+	;;
+nm)
+	rm -f "$state"
+	v=$(NetworkManager --print-config 2>/dev/null |
+		sed -n 's/^wifi\.powersave=//p' | tail -n 1)
+	case $v in
+	3) mode=on ;;
+	2) mode=off ;;
+	*) exit 0 ;;	# 0/1/unset: leave the driver/NM default alone
+	esac
+	;;
+apply)
+	[ -r "$state" ] || exit 0
+	mode=$(cat "$state")
+	;;
+*)
+	echo "usage: ${0##*/} on|off|nm|apply [IFACE]" >&2
+	exit 2
+	;;
+esac
+
+iw=$(command -v iw) || exit 0
+for dev in /sys/class/net/*; do
+	[ -d "$dev/phy80211" ] || continue
+	[ "$(cat "$dev/type")" = 1 ] || continue
+	name=${dev##*/}
+	[ -z "$only" ] || [ "$only" = "$name" ] || continue
+	"$iw" dev "$name" set power_save "$mode" 2>/dev/null || true
+done

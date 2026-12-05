@@ -296,6 +296,15 @@ if [ "$desktop" = "kde" ]; then
 	# otherwise land in it.
 	dnf_install remove plasma-setup || true
 	dnf_install install mesa-dri-drivers mesa-vulkan-drivers
+	# Video players: mpv (system defaults in rootfs/overlay-common/etc/mpv/
+	# mpv.conf: Iris V4L2 hardware decode), Haruna (KDE front end to libmpv)
+	# and Clapper (GStreamer, for the GStreamer v4l2 decoder path).
+	dnf_install install mpv haruna clapper
+fi
+if [ "$graphical" = 1 ]; then
+	# power-profiles-daemon D-Bus API for the desktop's power applet, backed
+	# by the gts9 tuned profiles (rootfs/overlay-systemd/etc/tuned/ppd.conf).
+	dnf_install install tuned tuned-ppd
 fi
 
 echo "== fixing DNS resolution inside the chroot (needed for the source builds below) =="
@@ -640,7 +649,8 @@ if [ "$desktop" = "gnome" ]; then
 		|| echo "    WARN: gdm not found" >&2
 elif [ "$desktop" = "kde" ]; then
 	run_chroot /usr/bin/systemctl enable plasmalogin >/dev/null 2>&1 \
-		|| echo "    WARN: plasmalogin not found" >&2fi
+		|| echo "    WARN: plasmalogin not found" >&2
+fi
 if [ "$graphical" = 1 ]; then
 	run_chroot /usr/bin/systemctl set-default graphical.target >/dev/null 2>&1 || true
 	run_chroot /usr/bin/firewall-offline-cmd --add-service=ssh >/dev/null 2>&1 \
@@ -653,6 +663,10 @@ if [ "$graphical" = 1 ]; then
 	# early and warned "unit not found").
 	run_chroot /usr/bin/systemctl enable gts9-camera-relays.service >/dev/null 2>&1 \
 		|| echo "    WARN: unit not found: gts9-camera-relays.service" >&2
+	# Power profiles (installed above with the desktop; profiles and the
+	# PPD mapping come from rootfs/overlay-systemd/).
+	run_chroot /usr/bin/systemctl enable tuned.service tuned-ppd.service >/dev/null 2>&1 \
+		|| echo "    WARN: tuned/tuned-ppd units not found" >&2
 fi
 for unit in sshd NetworkManager bluetooth; do
 	run_chroot /usr/bin/systemctl enable "$unit" >/dev/null 2>&1 \
@@ -704,7 +718,7 @@ for unit in \
 	gts9wifi-grow-rootfs \
 	gts9wifi-usb-net gts9wifi-wifi-recover gts9wifi-sensor-registry-perms \
 	gts9wifi-x11-dir-fix.timer chronyd \
-	gts9-rtc-offset-restore gts9-rtc-offset-save.timer \
+	gts9-rtc-offset-restore gts9-rtc-offset-save.timer gts9-gpu-hang-watchdog \
 	mnt-vendor-persist.mount vendor-dsp.mount vendor-firmware_mnt.mount
 do
 	run_chroot /usr/bin/systemctl enable "$unit" >/dev/null 2>&1 \

@@ -65,6 +65,23 @@ chmod 755 "$merged"
 for o in "${overlays[@]}"; do
 	cp -a "$repo_root/rootfs/$o/." "$merged/"
 done
+# overlay-internal replaces some overlay-common/overlay-systemd files with
+# the internal-storage variants (read-only persist/dsp mounts, no boot-DTB
+# writes in gts9wifi-bt-provision, no repartitioning in grow-rootfs).  When
+# only a subset of overlays is pushed, re-apply those overrides so the
+# microSD variants never land on the internal install (it happened once:
+# persist was mounted rw again for two boots).
+case " ${overlays[*]} " in
+*" overlay-internal "*) ;;
+*)
+	(cd "$repo_root/rootfs/overlay-internal" && find . ! -type d) |
+	while IFS= read -r f; do
+		[ -e "$merged/$f" ] || [ -L "$merged/$f" ] || continue
+		echo "== keeping the overlay-internal variant of /${f#./}"
+		cp -a "$repo_root/rootfs/overlay-internal/$f" "$merged/$f"
+	done
+	;;
+esac
 # Repo-only notes are not installed.
 find "$merged" -name 'README.gts9' -delete
 

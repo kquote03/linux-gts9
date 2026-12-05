@@ -8,5 +8,14 @@ package-owned files in /etc/xdg/autostart.
   kalendarac          calendar reminders; its only job here was starting
                       Akonadi (MariaDB + agents) at every login
   sealertauto         SELinux alert tray applet
+  geoclue-demo-agent  GNOME's demo location agent; while it runs it holds
+                      geoclue.service (~50 MiB) open for the whole session.
+                      Location requests from apps still go through
+                      xdg-desktop-portal; geoclue starts on demand and exits
+                      when idle
+  org.kde.xwaylandvideobridge
+                      only needed to screen-share Wayland windows into an
+                      X11 (XWayland) app; ~40 MiB resident.  Start it by hand
+                      (xwaylandvideobridge) if an XWayland app has to share
 
 Undo for one entry:  sudo rm /etc/systemd/user/app-<id>@autostart.service

@@ -941,6 +941,17 @@
 	status = "okay";
 };
 
+&ice {
+	/* Mainline qcom_ice enables gcc_ufs_phy_ice_core_clk but never sets its
+	 * rate, so it stays at the 19.2 MHz XO default; at 16 B/clk that caps
+	 * inline-encrypted UFS reads near 300 MB/s (measured ~289 MiB/s,
+	 * Session 32). 201.5 MHz is the middle entry of gcc-sm8550.c's
+	 * ftbl_gcc_ufs_phy_ice_core_clk_src (100 / 201.5 / 403 MHz).
+	 */
+	assigned-clocks = <&gcc GCC_UFS_PHY_ICE_CORE_CLK_SRC>;
+	assigned-clock-rates = <201500000>;
+};
+
 &ufs_mem_hc {
 	/* Rail indices (l17, l1) measured identical across three independent
 	 * SM8550 Samsung devices: X716 downstream (pm_humu_l17/pm_v6g_l1),
