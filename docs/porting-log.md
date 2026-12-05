@@ -6522,5 +6522,8 @@ so it was not taken.  Instead a userspace offset:
 
 Verified live: offset saved (70109 / 1796383727); with chronyd stopped and the
 clock thrown back to 2026-10-18, the restore unit set it to 2026-12-05 06:57:16
-UTC (4 172 236 s correction); chronyd then re-synced with a 1.2 ms offset.  A
-real reboot has not been run yet.
+UTC (4 172 236 s correction); chronyd then re-synced with a 1.2 ms offset.
+Real reboot (kernel #9): the restore unit set the clock at 6.78 s into boot to
+the host's time; chronyd synced ~25 s later with a 7.9 ms correction.  Boot
+log lines before the restore still carry 2026-10-18 04:00 (kernel and early
+sysinit run before /var is available).
