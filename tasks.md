@@ -72,6 +72,7 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 - [ ] Kernel #10 optimized (ThinLTO, PREEMPT_DYNAMIC/LAZY, RCU_LAZY, TEO, sched_ext) A/B measured
 - [ ] Lowpower cmdline flashed
 - [ ] Before/after summary in out/perf-20261205/summary.md
+- [~] Flatpak-install hang (boot -2, #10): no capture survived (ramoops region loses contents across reboots); ICE clock 201.5 -> 100 MHz (201.5 is out of spec at the LOW_SVS CX the HLOS votes) in out/kernel-opt10b/flash/vendor_boot.img — needs flash; not reproduced in 13 min of synthetic I/O + memory stress
 
 ## Still needs the user
 - Listen for the camera click across a few cold boots

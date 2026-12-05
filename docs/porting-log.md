@@ -6567,3 +6567,179 @@ bluetoothd restart; the user then confirmed reconnection "almost
 immediately" after a power-button sleep/wake cycle.  Open: how far the
 keyboard hops before it wraps or resets (seen up to +3); widen N if it ever
 goes past the range.
+
+## Session 32 addendum — 2026-12-05 — Wi-Fi "lost all 2.4 GHz and some 5 GHz networks" (journal review, no driver fault found)
+
+**Report:** on battery, several boots; after the flatpak hang the Wi-Fi "did not
+see any 2.4 GHz and some 5 GHz networks". Journals of boots -5..0 reviewed
+(boot -2 = 15:58-18:27, the hang boot; boot -1 = 18:32-19:09, ended by the
+user's reboot; boot 0 from 19:09). No SSIDs/BSSIDs are recorded here.
+
+**What the journals show**
+- **No firmware/driver fault in any boot today:** zero `wmi command N timeout`,
+  scan-abort timeouts, `firmware stopped responding` (the #9 stall recovery
+  never fired), RDDM, `Hardware restart`, ath11k warnings or
+  `CTRL-EVENT-SCAN-FAILED`. The only "Failed to initiate AP scan" lines
+  (boot -2, 18:03:13-16) are wpa_supplicant's own "scan already pending".
+  Every resume re-booted the firmware cleanly (`fw_version` line each time).
+- **Boot -2, 17:58-18:09 (at home):** three `CTRL-EVENT-BEACON-LOSS` on the
+  home 5 GHz AP (17:58:49, 18:03:07, 18:09:06); each was followed by
+  `authentication ... timed out` with all 3 tries inside ~12 ms (frames not
+  acked) and NM `ssid-not-found`; the next activation (18:00:45, 18:07:08)
+  connected at once. tuned had switched to gts9-balanced-battery (power save
+  on) at 17:57:29, 80 s before the first loss, but the third loss happened
+  with power save already off again (back to gts9-balanced 18:04:15; NM
+  wifi.powersave=2 re-applied on the 18:07 activation). At 18:09:35 the
+  firmware's 11d logic switched the phy country US -> AE (the user was
+  leaving), and at 18:23 the user joined the phone hotspot (2.4 GHz) manually;
+  the tablet hung at 18:27.
+- **Boot -1, 19:03-19:08 (venue):** after four suspend/resume cycles within
+  15 s (18:4x-19:03), NM tried a hotel network: 2 x 2.4 GHz + 1 x 5 GHz APs,
+  all `authentication timed out` within 40-240 ms (still country US); a
+  different venue network on 5 GHz connected at 19:04:33 (country -> AE right
+  after) and BSS-steered between its APs, one of which also timed out. After
+  three Wi-Fi off/on toggles (19:06-19:08) further 2.4 and 5 GHz APs timed
+  out the same way; the user rebooted. In boot 0 at the same venue the 5 GHz
+  network connected first time and roamed normally (power save ON, country
+  stayed US).
+- 2.4 GHz networks were present in the scan results in both bad windows
+  (NM picked 2.4 GHz candidates from them), and 2.4 GHz worked under AE
+  (phone hotspot, 18:23). What failed was authentication to some APs, not
+  scanning; the per-band scan counts at the time were never logged, so the
+  "no 2.4 GHz networks in the list" part can't be confirmed or refuted from
+  the journal.
+
+**Hypotheses tested live (home network, kernel #10, boot 0)**
+- Power save on battery: `tuned-adm profile gts9-balanced-battery` (PS on),
+  3 scans, then 3 x `rtcwake -m mem -s 20`: link back after every resume,
+  scans 2g=22-30 / 5g=6 BSSes each time (same as PS off), gateway ping 0%
+  loss, no ath11k messages. Back to gts9-balanced: PS off. **Not reproduced.**
+- Regdomain: phy0 is self-managed (firmware/BDF default US, 11d may switch
+  it to the country APs advertise; AE seen in boots -2/-1). The firmware
+  reloads on every resume, so the country goes back to US after each suspend
+  (seen in the journals). `iw reg set AE` does not reach the firmware: the
+  build has no `CONFIG_ATH_REG_DYNAMIC_USER_REG_HINTS`, so ath11k ignores
+  user hints; the 11d switch could not be triggered at home (radio off/on +
+  160 s, stayed US). US vs AE differ only at the band edges (2.4 GHz ch12-13,
+  5.85 GHz), so they cannot hide all of 2.4 GHz, and the boot -1 failures
+  started before the AE switch.
+- `Limiting TX power to 0 (-128 - 0) dBm` when joining the phone hotspot
+  (its country element carries max power -128): mac80211 sets txpower 0, but
+  `ath11k_mac_txpower_recalc()` skips vifs with txpower <= 0, so the
+  firmware limit is untouched. Harmless.
+- **regulatory.db:** wireless-regdb is installed, but cfg80211 is built in and
+  asks for it at ~1 s, before the root fs is mounted (`failed to load
+  regulatory.db`, every boot), so the global regdomain stays "00" without a
+  database and user country hints were never processed (`iw reg set AE` did
+  nothing until `iw reg reload`). Does not affect phy0's channels (self-managed).
+
+**Changes (pushed live with scripts/push-overlay.sh)**
+- `rootfs/overlay-common/usr/lib/udev/rules.d/73-gts9-wifi-regdb.rules`:
+  `iw reg reload` when the wiphy is seen from the real root (verified with
+  `udevadm test`/`trigger`).
+- `rootfs/overlay-systemd/usr/libexec/gts9-wifi-state` +
+  `etc/NetworkManager/dispatcher.d/60-gts9-wifi-state`: on every Wi-Fi
+  up/down/connectivity change, log one line (`journalctl -t gts9-wifi-state`)
+  with phy/global country, power save, link band/signal and per-band counts
+  of the kernel scan cache (`scan dump`, no new scan; no SSIDs/BSSIDs).
+  Verified: `down: ... link=none bss=27 2g=21 5g=6`, `up: ... link=5g/-39dBm ...`.
+
+**Not done / open:** no auto-recovery watchdog: there is no fault signature
+to trigger on (the WMI-stall recovery from #9 covers the one known wedge), and
+a trigger on "auth timed out" would fire on distant APs. The burst of fast
+un-acked auth attempts with good-looking candidates remains unexplained (AP
+side, RF, or firmware TX); the next occurrence should be captured with
+`gts9-wifi-state` lines, `iw dev wlp1s0 scan` per band and
+`/usr/libexec/gts9wifi-diagnostics` before rebooting. Stock-matching PCIe
+Gen2/no-L0s for the WLAN link (Session 31 lead) is still untested.
+
+## Session 32 addendum — 2026-12-05 — The flatpak-install hang (boot -2, kernel #10): no capture, ICE clock lowered
+
+**Which boot.** Boot -2 (`fd727a3a`, kernel #10, 15:58-18:27:55) is the only
+boot today that did not end in a clean shutdown (-5, -4, -3, -1 all end in
+`systemd-shutdown`). Its journal stops mid-sentence during Discover's
+*user* flatpak install of Obsidian: `md.obsidian.Obsidian.Locale` and the
+26.08 GL/Locale/codecs runtimes were installed at 18:25-18:27:52, the
+app and `org.freedesktop.Platform//26.08` never were. The half-finished
+pull is still on disk: `~/.local/share/flatpak/repo/tmp/staging-fd727a3a-…`
+(366 MB, created 18:27:18, last file 18:27:39, dir mtime 18:27:44); the
+last journal line is 18:27:55 (journald syncs every 5 s). The next boot's
+RTC-offset restore ran at 18:32:45, so the tablet sat frozen ~4.5 min and was
+force-restarted: no panic reboot, although `panic=10`,
+`softlockup_panic=1` and the buddy hard-lockup detector (panic) are all
+armed. Battery only (charger unplugged at 8511 s); the user had just
+joined a phone hotspot (Wi-Fi addendum above).
+
+**No evidence survived.** Boot -2 has no hung-task, RCU stall, soft/hard
+lockup, ufshcd, ext4/jbd2, OOM/oomd, page-allocation-failure, GPU fault or
+`gts9-gpu-hang-watchdog` line; the last minutes are only Discover pulls,
+`gts9wifi-x11-dir-fix` and kwin `Atomic commit failed: EBUSY`.
+**The Session 28 crash capture is not working:** `/sys/fs/pstore` was empty
+on boot -1 (`systemd-pstore` skipped) and is empty on boot 0, which
+followed a *clean* reboot, and `/sys/kernel/debug/x716_ramoops/previous` is
+random bytes. So the ramoops region does not keep its contents across any
+reboot now.
+
+**Reading.** journald and writeback stopped together and the kernel never
+panicked, so the whole system (or the whole storage path, with no
+error handler ever logging) froze, not just the display. The GPU-recovery
+deadlock is excluded: the kernel stays alive there, keeps logging, and the
+watchdog reboots after 120 s. The Session 22 class is excluded (no SD card;
+dirty limits 64/16 MB; `hung_task_panic=0`).
+
+**The #10 change in that path: UFS ICE core clock 201.5 MHz (measured
+out of spec).** All UFS data passes through ICE. Downstream
+`gcc-kalama.c` allows the ICE clock 100 MHz at LOW_SVS, 201.5 MHz only
+from SVS, 403 MHz at NOM, and `kalama.dtsi` scales it 100/403 MHz together
+with the UFS core clock 75/300 MHz. Live on #10: `pm_genpd` `cx`
+perf_state is **64 (LOW_SVS) at every UFS OPP** (1334 one-second samples
+over ~25 min incl. both stress runs, at 75/150/300 MHz, all `cx=64`), while
+`ufs_phy_gdsc` shows 256 at 300 MHz: `sm8550.dtsi` gives GCC no CX
+power domain, so the GDSCs have no parent and the UFS OPP's
+`required-opps` never reach RPMh (same for USB's 256). So the HLOS asks
+for LOW_SVS while ICE runs at the SVS-only 201.5 MHz. Caveat: the UFS core
+clock at 300 MHz (NOM downstream) has had the same unvoted CX on every
+kernel since the move to UFS without a hang, so other RPMh voters probably
+hold the real CX rail higher; this is an out-of-spec operating point
+that #10 introduced, not a captured cause. Confidence: low-moderate. The
+other #10 changes (TEO, RCU_LAZY/NOCB, PREEMPT_DYNAMIC, NR_CPUS, NUMA,
+THP) would normally log a stall or trip a detector before freezing
+everything; they are not excluded, only less likely.
+
+**Fix (DTB only, `vendor_boot`).** `&ice` `assigned-clock-rates` 201.5
+-> **100 MHz**: in spec at LOW_SVS, still ~5x the 19.2 MHz default (16 B/clk
+= 1.6 GB/s, above the 414 MB/s sequential read #10 measured). Built in
+`out/kernel-opt10` (`make … qcom/sm8550-samsung-x716b.dtb`), real
+`local-bd-address` copied in with `fdtput`; the result decompiles
+identical to the deployed #10 DTB with only the ICE rate patched.
+`out/kernel-opt10b/flash/`: `vendor_boot.img` = deployed #10 vendor_boot
+args/ramdisk/cmdline + new DTB + AVB hash footer (repacking the old DTB
+the same way reproduces #10's image except the AVB salt/digest);
+`boot.img` is #10's, unchanged. Only `vendor_boot` needs flashing.
+SHA256SUMS in that directory.
+
+**Reproduction on #10 (not reproduced).**
+- `flatpak install --user flathub md.obsidian.Obsidian` (the user's
+  operation) with host-side `dmesg -w` + 1 s PSI/meminfo/UFS-freq/CX
+  sampler and a journald copy (`gts9-hangmon` unit): the download over
+  Wi-Fi crawled (WIFI agent's rtcwake cycles in parallel), ~0.1 GB in
+  25 min, no fault.
+- Synthetic, as a systemd unit: 8000 fsync'd 0.6-200 KB files (ostree-like)
+  + 15 x (300 MB write+fsync, O_DIRECT read-back) per round, with a 2.6 GB
+  anonymous memory hog: 3 rounds, then 8 rounds (3.6 + 9.7 min). No hang,
+  no UFS/ext4/RCU/hung-task message; UFS cycled 75/150/300 MHz (cx 64
+  throughout), MemAvailable down to 629 MB, io full avg10 up to 11 %.
+- Side finding: one order-0 `page allocation failure` in
+  `swap_cluster_alloc_table` (direct reclaim, `__GFP_NOMEMALLOC`; Normal
+  free 9.9 MB < min 38.9 MB, 13 GB swap free) under the memory hog. Handled
+  (warning only), new v7.x swap-table code path; watch for it.
+- Not hang-related but new with #10: kwin `Atomic commit failed: EBUSY`
+  0-4 per #9 boot vs 24-46 per #10 boot.
+
+**Open.** Crash capture must work before the next hang: the ramoops region
+loses its contents across every reboot now (move it, or use the Gunyah
+`qcom,gh-watchdog` in the firmware DT: `CONFIG_GUNYAH_WATCHDOG` is off in
+#10; a fed hardware watchdog would also turn a total freeze into an
+automatic reset). Giving GCC a CX power domain (so UFS/USB OPP votes reach
+RPMh) is the proper fix for the vote, but no mainline Snapdragon 8-series
+DT does it yet; not attempted.

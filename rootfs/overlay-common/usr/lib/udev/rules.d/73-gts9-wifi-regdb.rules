@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+# cfg80211 is built in (CONFIG_CFG80211=y) and asks for regulatory.db at
+# ~1 s, before the root filesystem is mounted, so every boot logs
+# "cfg80211: failed to load regulatory.db" and the global regdomain stays
+# "00" with no database behind it: country hints (iw reg set, a future
+# CONFIG_ATH_REG_DYNAMIC_USER_REG_HINTS) are then never processed.
+# Reload the database (wireless-regdb, /usr/lib/firmware/regulatory.db +
+# .p7s, signed with the in-kernel key) once the wiphy is seen from the real
+# root.  ath11k's phy0 is self-managed: its channels come from the
+# firmware (board default US, 11d may switch it), not from this database.
+# See docs/porting-log.md, Session 32 Wi-Fi addendum.
+ACTION=="add", SUBSYSTEM=="ieee80211", RUN+="/usr/bin/iw reg reload"
