@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Re-apply the lock-screen number-pad hint after plasma-workspace updates.
+[Unit]
+Description=Watch the Plasma lock screen QML for package updates
+
+[Path]
+PathChanged=/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/MainBlock.qml
+Unit=gts9-lockscreen-pin-keypad.service
+
+[Install]
+WantedBy=paths.target

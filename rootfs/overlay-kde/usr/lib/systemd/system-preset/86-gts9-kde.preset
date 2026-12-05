@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# KDE-only units (rootfs/overlay-kde); see 85-gts9wifi.preset for why every
+# port unit needs a preset entry.
+enable gts9-lockscreen-pin-keypad.service
+enable gts9-lockscreen-pin-keypad.path

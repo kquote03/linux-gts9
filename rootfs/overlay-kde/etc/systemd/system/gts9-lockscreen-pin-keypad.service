@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Number pad on the lock screen: see /usr/libexec/gts9-lockscreen-pin-keypad.
+[Unit]
+Description=Ask for the on-screen number pad on the Plasma lock screen
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gts9-lockscreen-pin-keypad
+
+[Install]
+WantedBy=multi-user.target
