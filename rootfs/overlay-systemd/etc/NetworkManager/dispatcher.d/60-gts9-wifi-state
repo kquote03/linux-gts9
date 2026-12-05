@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Log a one-line Wi-Fi state summary (regdomain, power save, link band,
+# per-band scan-cache counts; no SSIDs/BSSIDs) on Wi-Fi up/down and
+# connectivity changes: journalctl -t gts9-wifi-state
+case ${2:-} in
+up|down|connectivity-change) ;;
+*) exit 0 ;;
+esac
+iface=${1:-}
+[ -n "$iface" ] || iface=wlp1s0
+[ -d "/sys/class/net/$iface/phy80211" ] || exit 0
+/usr/libexec/gts9-wifi-state "$iface" "$2${CONNECTIVITY_STATE:+ $CONNECTIVITY_STATE}" |
+	logger -t gts9-wifi-state
+exit 0

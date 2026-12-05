@@ -944,12 +944,21 @@
 &ice {
 	/* Mainline qcom_ice enables gcc_ufs_phy_ice_core_clk but never sets its
 	 * rate, so it stays at the 19.2 MHz XO default; at 16 B/clk that caps
-	 * inline-encrypted UFS reads near 300 MB/s (measured ~289 MiB/s,
-	 * Session 32). 201.5 MHz is the middle entry of gcc-sm8550.c's
-	 * ftbl_gcc_ufs_phy_ice_core_clk_src (100 / 201.5 / 403 MHz).
+	 * UFS reads near 300 MB/s (measured ~289 MiB/s, Session 32).
+	 *
+	 * 100 MHz, not more: the rate is static (no ICE clock scaling in v7.2)
+	 * and must be valid at the lowest CX corner. Downstream gcc-kalama.c
+	 * allows 100 MHz at LOW_SVS, 201.5 MHz only from SVS, 403 MHz at NOM,
+	 * and kalama.dtsi scales ICE 100/403 MHz together with the UFS core
+	 * clock 75/300 MHz. Here the HLOS CX vote is LOW_SVS (pm_genpd cx
+	 * perf_state 64) at every UFS OPP, because GCC's GDSCs have no CX
+	 * parent in sm8550.dtsi, so the UFS OPP's required-opps never reach
+	 * RPMh. Kernel #10 ran 201.5 MHz and hung once under heavy UFS writes
+	 * (Session 32 addendum); 100 MHz is in spec at LOW_SVS and still
+	 * ~5x the 19.2 MHz cap (1.6 GB/s at 16 B/clk).
 	 */
 	assigned-clocks = <&gcc GCC_UFS_PHY_ICE_CORE_CLK_SRC>;
-	assigned-clock-rates = <201500000>;
+	assigned-clock-rates = <100000000>;
 };
 
 &ufs_mem_hc {
