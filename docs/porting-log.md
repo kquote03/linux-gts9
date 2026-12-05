@@ -6483,3 +6483,44 @@ pinging the gateway through wlp1s0 after each resume):**
 `backups/boot-set-20261205-twrp-pre-wifi-stall/` (identical to the deployed
 #7 set) and `backups/boot-set-20261205-twrp-kernel8/` (#8 boot). Rollback:
 flash `out/flash-20261204/new/boot.img` (#7) to `boot`.
+
+## Session 31 addendum — 2026-12-05 — Clock across reboots; NTP back on
+
+**Symptom.** Every boot came up on 2026-10-18 (systemd's build-time clock
+epoch) and stayed there: `timedatectl` showed `NTP service: inactive`, rpm
+rejected Fedora's signatures as "not live until 2026-10-31", HTTPS failed
+certificate validation.
+
+**NTP was never enabled.** `85-gts9wifi.preset` enabled
+`gts9wifi-chronyd.service`, an un-sandboxed full override of chronyd with
+`Alias=chronyd.service`.  That alias collides with Fedora's real
+`/usr/lib/systemd/system/chronyd.service`, so the enable failed and neither
+unit ran; KDE's "Set date and time automatically" (timedated `SetNTP`, which
+starts the units listed in `ntp-units.d/50-chronyd.list`) had nothing working
+behind it either.  The override existed for a 226/NAMESPACE failure on early
+kernels; stock chronyd 4.9 with its full sandbox (seccomp level 2) starts and
+syncs on kernel #9 (stratum 3 within ~15 s).  Removed the override; the preset
+and `build-fedora-rootfs.sh` now enable stock `chronyd.service`.  (NixOS keeps
+its own chronyd drop-in, `nixos/hardware.nix`; untouched.)
+
+**RTC is read-only.** `rtc-pm8xxx` on `pmk8550 rtc@6100` reads fine and keeps
+counting across reboots (`since_epoch` ≈ 70 000 s, i.e. 1970 + PMIC uptime),
+but `RTC_SET_TIME` fails with ENODEV (no `allow-set-time`; the PMIC RTC write
+belongs to the secure world, Android keeps an offset).  The mainline
+`nvmem-cells = "offset"` route would store the offset in a PMIC SDAM register
+— a persistent PMIC write that the bootloader/other firmware might also use —
+so it was not taken.  Instead a userspace offset:
+
+- `/usr/libexec/gts9-rtc-offset save|restore` (overlay-common), state
+  `/var/lib/gts9-rtc/offset` = "<rtc s> <wall − rtc>".
+- `save` only while `NTPSynchronized=yes`: `gts9-rtc-offset-save.timer`
+  (3 min after boot, then every 30 min) and at shutdown (ExecStop of the
+  restore unit).
+- `gts9-rtc-offset-restore.service` (sysinit, before `time-set.target` and
+  chronyd) sets the clock to rtc + offset; it discards the offset if the RTC
+  reads lower than at save time (PMIC lost power).
+
+Verified live: offset saved (70109 / 1796383727); with chronyd stopped and the
+clock thrown back to 2026-10-18, the restore unit set it to 2026-12-05 06:57:16
+UTC (4 172 236 s correction); chronyd then re-synced with a 1.2 ms offset.  A
+real reboot has not been run yet.

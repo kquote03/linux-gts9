@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+# Set the clock from the read-only PMIC RTC plus the offset saved after the
+# last NTP sync (/usr/libexec/gts9-rtc-offset).  Runs before time-set.target
+# so logs, TLS and rpm signature checks see the right date from early boot;
+# chronyd corrects any drift once the network is up.  Stopping it at shutdown
+# saves the offset once more.
+[Unit]
+Description=Restore wall-clock time from the PMIC RTC offset
+DefaultDependencies=no
+RequiresMountsFor=/var/lib
+After=local-fs.target
+Before=time-set.target sysinit.target shutdown.target chronyd.service
+Wants=time-set.target
+Conflicts=shutdown.target
+ConditionPathExists=/sys/class/rtc/rtc0/since_epoch
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/gts9-rtc-offset restore
+ExecStop=/usr/libexec/gts9-rtc-offset save
+
+[Install]
+WantedBy=sysinit.target

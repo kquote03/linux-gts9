@@ -34,6 +34,8 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 - [x] Wi-Fi firmware (WLAN.HSP.2.0) wedge: not caused by suspend (also hits while awake; suspend cleared it). ath11k now restarts the firmware on a lost scan abort / WMI credit stall (test hook verified on #9); the trigger itself was not reproduced locally; stock Gen2/no-L0s link config left as a lead
 - [x] WLAN PCIe link now goes to L2 with controller/PHY/ICC off in every suspend (Root Port no longer advertises hotplug; endpoint power kept for BT): 27/27 cycles on #9, Wi-Fi + BT fine; aosd/cxsd/ddr still 0
 
+- [~] Clock: NTP was never running (gts9wifi-chronyd alias collided with chronyd.service) — stock chronyd enabled and syncing; read-only PMIC RTC + saved offset restores the time at boot (gts9-rtc-offset, simulated reboot verified; real reboot pending)
+
 ## C. Responsiveness
 - [x] zram zstd 1.5x + swappiness 150 + page-cluster 0, swappiness=1 removed (applied live; 9.7G zram confirmed after reboot)
 - [x] systemd-oomd policy applied; MGLRU min_ttl_ms left 0 (higher values OOM-killed with swap free)
