@@ -24,7 +24,12 @@ enable gts9wifi-wifi-recover.service
 enable gts9wifi-sensor-registry-perms.service
 enable gts9wifi-x11-dir-fix.timer
 disable gts9wifi-x11-dir-fix.path
-enable gts9wifi-chronyd.service
+# Stock chronyd: its sandboxing works on the mainline kernels (the old
+# un-sandboxed gts9wifi-chronyd override is gone; its Alias=chronyd.service
+# collided with the real unit, so neither was ever enabled and NTP was off).
+enable chronyd.service
+enable gts9-rtc-offset-restore.service
+enable gts9-rtc-offset-save.timer
 enable gts9wifi-audio-init.service
 enable mnt-vendor-persist.mount
 enable vendor-dsp.mount

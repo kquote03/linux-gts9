@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Record the PMIC RTC offset while the clock is NTP-synchronised; see
+# /usr/libexec/gts9-rtc-offset.  Started by gts9-rtc-offset-save.timer.
+[Unit]
+Description=Save the PMIC RTC offset after NTP sync
+After=time-sync.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gts9-rtc-offset save

@@ -1,0 +1,61 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Keep wall-clock time across reboots on a read-only RTC.
+#
+# The PMK8550 RTC (rtc-pm8xxx, rtc0) keeps counting across reboots, but
+# Linux may not set it (RTC_SET_TIME fails with ENODEV: the PMIC's RTC write
+# is reserved for the secure world), and it counts from an arbitrary base
+# (1970 + however long the PMIC has been powered).  Android keeps its own
+# offset for the same reason.  This does the same in userspace:
+#
+#   save     after NTP has synchronised the system clock, store
+#            "<rtc seconds> <wall - rtc>" in $state
+#   restore  early in boot, set the clock to rtc + offset
+#
+# restore refuses an offset when the RTC now reads less than it did at save
+# time (the PMIC lost power and the RTC restarted), so a stale offset never
+# moves the clock to a wrong date; NTP fixes the clock once online.
+set -eu
+rtc=/sys/class/rtc/rtc0/since_epoch
+state_dir=/var/lib/gts9-rtc
+state=$state_dir/offset
+
+log() { echo "gts9-rtc-offset: $*"; }
+
+[ -r "$rtc" ] || { log "no $rtc"; exit 0; }
+
+case ${1:-} in
+save)
+	if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" != yes ]; then
+		log "clock not NTP-synchronised; offset left as is"
+		exit 0
+	fi
+	r=$(cat "$rtc")
+	w=$(date -u +%s)
+	mkdir -p "$state_dir"
+	printf '%s %s\n' "$r" "$((w - r))" > "$state.tmp"
+	sync "$state.tmp" 2>/dev/null || sync
+	mv -f "$state.tmp" "$state"
+	log "saved offset $((w - r)) s at rtc $r"
+	;;
+restore)
+	[ -r "$state" ] || { log "no saved offset yet"; exit 0; }
+	read -r saved_rtc offset < "$state" || { log "unreadable $state"; exit 0; }
+	case "$saved_rtc$offset" in *[!0-9-]*|'') log "malformed $state"; exit 0 ;; esac
+	r=$(cat "$rtc")
+	if [ "$r" -lt "$saved_rtc" ]; then
+		log "RTC went backwards ($r < $saved_rtc): PMIC reset, offset discarded"
+		exit 0
+	fi
+	t=$((r + offset))
+	now=$(date -u +%s)
+	if [ "$t" -ne "$now" ]; then
+		date -u -s "@$t" >/dev/null
+		log "clock set to $(date -u '+%Y-%m-%d %H:%M:%S UTC') (was $((t - now)) s off)"
+	fi
+	;;
+*)
+	echo "usage: $0 save|restore" >&2
+	exit 2
+	;;
+esac

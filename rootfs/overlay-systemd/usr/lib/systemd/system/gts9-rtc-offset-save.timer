@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# Save the RTC offset shortly after boot (once chronyd has had time to sync)
+# and every 30 minutes, so a crash or forced reboot loses at most the drift
+# since the last save.
+[Unit]
+Description=Periodically save the PMIC RTC offset
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=30min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
