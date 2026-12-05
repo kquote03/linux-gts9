@@ -6359,3 +6359,127 @@ After a suspend/resume, `failed to abort scan: -110` then every WMI command time
 Wi-Fi dead until a manual power cycle of the chip. The PCIe diagnostic shows the WLAN link
 is kept up in suspend with ath11k in D3hot (MEM vote 1 kBps) — firmware stays live across
 deep sleep. Handed to an investigation agent.
+
+### Session 31 addendum — 2026-12-05 — Wi-Fi firmware hang across suspend
+
+**Root cause: not suspend.** The wedge is in Samsung's `WLAN.HSP.2.0.c11-00358`
+firmware and happens while awake; system suspend was the thing that *cleared*
+it. Evidence from the 2026-12-04 journals (kernel #6, three boots):
+
+- Boot `1046ee5c` had **no real suspend at all** (only the boot-time pm_test
+  cycle at 20.8 s). Associated at 42.8 s; at 997.3 s `failed to receive scan
+  abort comple: timed out` / `failed to abort scan: -110`; the next WMI
+  command (1216 s, user deauth) and every one after timed out (`wmi command
+  28680/24595/20486/... timeout`, 82 in that boot). No RDDM.
+- Boot `9bb9bbe3`: wedge at 1380 s while associated and awake, ~5.5 min after
+  joining a new AP and long after the boot-time pm_test cycle. The deep
+  suspend at 1856 s **recovered** it: suspend_late powered the firmware down,
+  resume_early booted it again (`mhi mhi0: Requested to power ON`, new
+  `fw_version` line), Wi-Fi associated 8 s later; two more suspends at
+  2265/2269 s were clean. This is the "power ON at 02:51" in the original
+  report.
+- Boot `c820055b`: the only case right after a resume. The firmware was
+  freshly booted by resume_early (1995.7 s); wpa_supplicant's first scan
+  (at a new location, ~140 s of sleep in between) never completed, the
+  scan-abort timed out at 2019.0 s, then `wmi command 12291 timeout` 0.25 s
+  later and every command after.
+- Signature in all three: a scan that never completes -> scan abort times out
+  -> HTC/WMI credits never come back (`wmi command N timeout` = -EAGAIN after
+  3 s with zero credits) -> no MHI SYS_ERR, no RDDM, no ath11k recovery.
+  No AER error, SMMU fault or link-down message appears in any journal;
+  whether the stall is inside the firmware or in its PCIe/interrupt path
+  could not be told apart, since no hang happened while a live snapshot
+  was armed.
+- **The firmware is not live across suspend** (correcting the Session 31
+  note): with ath11k's default PM policy (`supports_suspend`, no WoW),
+  suspend_late does MHI power-down + SoC global reset and resume_early
+  downloads the firmware again. What stayed up was the PCIe link/PHY/clocks
+  and a 1 kBps DDR vote, not the firmware.
+- Trigger not identified. All three wedges were away from the user's usual
+  network; on that network, **0 hangs** in 15 suspend cycles + ~35 min of
+  scan/traffic stress on #7 (scan every ~45 s, ~1 GB downloaded), so no
+  local reproduction and no baseline failure rate from suspend cycling. The
+  journald evidence for boot `1046ee5c` was lost mid-session (see below);
+  excerpts and the two surviving journals are in
+  `out/wifi-hang-20261205/` (untracked: they contain SSIDs/BSSIDs).
+
+**Leads recorded, not acted on.** This unit's stock DTBO (fragment@125,
+`&pcie0`) sets `qcom,target-link-speed = <2>` and
+`qcom,no-l0s-supported`; mainline trains the WLAN link at Gen3 and
+`qcom_pcie_host_post_init_2_7_0()` enables L0s+L1+L1.1+L1.2. Plausible
+contributor to a firmware stall, but there is no evidence either way and no
+local repro to A/B it, so it is left as a documented lead
+(`max-link-speed = <2>` + an L0s clear would match stock).
+
+**Why the link was kept up in suspend (found and fixed).** The DWC Root Port
+advertises `SltCap: HotPlug+ Surprise+`. `CONFIG_HOTPLUG_PCI_PCIE` is off,
+so `pciehp_is_native()` is false and `pci_bridge_d3_possible()` refuses D3
+for a "firmware-owned" hotplug port: the Root Port stays in D0 (runtime PM
+`control=on`, the diagnostic's "in unknown"), and
+`pci_host_common_d3cold_possible()` fails on every suspend. (`pcie_port_pm=
+force` does not help; the hotplug check comes first.)
+
+**Fix (kernel #9, `boot` only; DTB/vendor_boot unchanged):**
+1. `kernel/patches/pcie-qcom-soldered-root-port-no-hotplug.patch`: a Root
+   Port whose downstream device is described in DT (here `wifi@0`) is
+   soldered, so clear HPC/HPS in SLTCAP. The v7.2 path then runs: Root Port
+   D3hot -> PME_Turn_Off -> L2 -> PERST# -> PHY/clocks/controller off -> ICC
+   votes dropped; resume re-inits and ath11k resume_early boots the firmware
+   as before. The endpoint's power (pwrctrl / WLAN_EN) is **kept on**: in a
+   first build (#8) that let pwrctrl power it off, Bluetooth died after one
+   resume in 38 (`hci0: command 0x0c01 tx timeout`, then `Reading QCA
+   version information failed (-110)` on every retry; needed a reboot).
+   Android's cnss2 also keeps WLAN_EN up and only takes the link down.
+2. `kernel/patches/ath11k-recover-firmware-wmi-stall.patch`: on `wmi
+   command N timeout` (no credits for 3 s) or a scan abort that never
+   completes, queue ath11k's own `reset_work` (the MHI SYS_ERR recovery
+   path), unless recovery is already running or a system suspend/hibernate
+   is in progress (suspend power-cycles the firmware anyway).
+   `ath11k.fw_stall_recovery=0` disables it; `ath11k.wmi_stall_test=1` makes
+   the next WMI command behave like a stalled firmware (one-shot) for testing.
+
+**Verification (user's usual network, rtcwake -m mem -s 30 cycles, Wi-Fi checked by
+pinging the gateway through wlp1s0 after each resume):**
+
+| kernel | cycles | Wi-Fi OK | WMI/scan timeouts | WLAN link in suspend | BT |
+|---|---|---|---|---|---|
+| #7 (before) | 15 checked (22 suspends in the boot) | 15/15 | 0 | kept up, Root Port D0, ath11k D3hot (22/22) | ok |
+| #8 (pwrctrl off) | 12 + 26 | 38/38 | 0 | link down, controller off (38/38) | lost once (cycle 13 of the first boot) |
+| #9 (shipped) | 27 + boot pm_test | 27/27 | 0 (besides the test hook) | link down, controller off, endpoint powered (28/28) | ok every cycle |
+
+- Recovery path: `echo 1 > /sys/module/ath11k/parameters/wmi_stall_test` +
+  a scan -> `wmi command 12289 timeout` -> `firmware stopped responding (no
+  WMI credits returned), restarting it` -> `Hardware restart was requested`
+  -> firmware rebooted -> `pdev 0 successfully recovered`; gateway ping
+  back 3 s later (on #8; repeated on #9: same sequence, ~24 s from the timeout to `successfully recovered` — most of it is `reset_work` waiting for mac80211 to start recovery — then a ping 3 s later, BT untouched, and the next suspend cycle clean). Separately, a real
+  firmware crash forced with `/sys/bus/mhi/devices/mhi0/soc_reset` on #7
+  recovered through the same `reset_work` (RDDM -> restart -> ping OK), so
+  ath11k's recovery path itself works on this board.
+- Every suspend now logs `Timeout waiting for L2 entry! LTSSM: 0x12`: the
+  endpoint was already SoC-reset by ath11k's suspend_late and does not ack
+  PME_Turn_Off. Non-fatal by design (dw_pcie proceeds after 10 ms).
+- **SoC sleep counters: no change.** `aosd`/`cxsd`/`ddr` counts stayed 0 on
+  every cycle on #7, #8 and #9. Taking the WLAN link, PHY, clocks and the
+  PCIe ICC votes out of suspend was not sufficient on its own; the
+  remaining blockers from the Session 28 addendum (`xo.lvl` never written,
+  other sleep votes) are still open.
+
+**Dead ends / mistakes.**
+- Turning on `ath11k.debug_mask=0x2` (WMI tracing, ~10 `wmi event diag`
+  lines/s plus every scan event) filled the 64 MB journald cap within
+  minutes and journald vacuumed boots `1046ee5c` and `b9e1abcf`, i.e. the
+  evidence for the no-suspend hang. Their key lines had already been read
+  and are kept as excerpts in `out/wifi-hang-20261205/`. Do not enable
+  verbose ath11k debug with the persistent journal on this device without
+  raising the cap or exporting first.
+- `dynamic_debug/control` is not writable on this kernel (EPERM), so the
+  PCI core's own `PCI PM:` debug lines are not available; the Root Port D0
+  cause was found from source instead.
+- The device clock is 2026-10-18 (NTP inactive), so HTTPS without `-k`
+  fails certificate validation; stress traffic used `curl -k`.
+
+**Device state left:** kernel #9 in `boot` (sha256 `ffd6ed8a…`, Image
+`ad4bb667…`), vendor_boot/DTB unchanged (#7). Backups taken this session:
+`backups/boot-set-20261205-twrp-pre-wifi-stall/` (identical to the deployed
+#7 set) and `backups/boot-set-20261205-twrp-kernel8/` (#8 boot). Rollback:
+flash `out/flash-20261204/new/boot.img` (#7) to `boot`.

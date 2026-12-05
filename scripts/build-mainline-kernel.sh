@@ -229,6 +229,19 @@ apply_unless 'CSI2 Rx IRQ status' \
 apply_unless 'X716 sleep-drain diagnostic' \
 	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-log-suspend-d3cold.patch
 
+# Wi-Fi hang across suspend (docs/porting-log.md, Session 31 addendum).
+# (1) The DWC Root Port advertises Hot-Plug Capable, so without pciehp the
+# PCI core never lets it leave D0 and the WLAN link/power/DDR vote stay up
+# through every deep sleep; a Root Port with a DT-described (soldered)
+# device is not a hotplug slot, so drop the capability and let the v7.2
+# D3cold path run. (2) Samsung's HSP.2.0 firmware can wedge without an
+# RDDM (lost scan abort, then no WMI credits); restart it via ath11k's own
+# reset_work. ath11k.fw_stall_recovery=0 disables (2).
+apply_unless 'qcom_pcie_clear_slot_hpc' \
+	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-soldered-root-port-no-hotplug.patch
+apply_unless 'ath11k_core_fw_stall_recover' \
+	drivers/net/wireless/ath/ath11k/core.c ath11k-recover-firmware-wmi-stall.patch
+
 # Kbuild's LLVM=1 points HOSTCC/HOSTCXX at bare clang-unwrapped even when an
 # environment-exported override is present -- only a command-line-supplied
 # HOSTCC/HOSTCXX takes effect. Same is true of KCFLAGS (needed for

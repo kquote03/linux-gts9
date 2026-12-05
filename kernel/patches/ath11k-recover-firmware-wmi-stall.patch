@@ -1,0 +1,156 @@
+X716: ath11k: restart firmware that stops servicing WMI
+
+docs/porting-log.md, Session 31 addendum.  Samsung's WLAN.HSP.2.0.c11-00358
+firmware wedges without crashing: a scan never completes, the scan abort
+times out ("failed to receive scan abort comple: timed out"), and from then
+on every WMI command times out for lack of HTC credits ("wmi command N
+timeout").  No MHI SYS_ERR/RDDM is raised, so ath11k never recovers and
+Wi-Fi stays dead until something power-cycles the firmware (a system
+suspend did, in the logged cases).  Seen three times on 2026-12-04, once
+with no system suspend in the boot at all.
+
+Queue the same reset_work an MHI SYS_ERR uses when either symptom shows,
+unless recovery is already running or a system suspend/hibernate is in
+progress (suspend_late/resume_early power-cycle the firmware anyway).
+ath11k.fw_stall_recovery=0 disables it.  ath11k.wmi_stall_test=1 makes the
+next WMI command behave like a stalled firmware (one-shot) to test the path.
+
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -1091,6 +1091,8 @@
+ 	enum ath11k_pm_policy pm_policy;
+ 	enum ath11k_pm_policy actual_pm_policy;
+ 	struct notifier_block pm_nb;
++	/* X716: system suspend/hibernate in progress; no stall recovery */
++	bool pm_transition;
+ 
+ 	/* must be last */
+ 	u8 drv_priv[] __aligned(sizeof(void *));
+@@ -1371,5 +1373,6 @@
+ }
+ 
+ void ath11k_core_pm_notifier_unregister(struct ath11k_base *ab);
++void ath11k_core_fw_stall_recover(struct ath11k_base *ab, const char *reason);
+ 
+ #endif /* _CORE_H_ */
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -38,6 +38,15 @@
+ module_param_named(ftm_mode, ath11k_ftm_mode, bool, 0444);
+ MODULE_PARM_DESC(ftm_mode, "Boots up in factory test mode");
+ 
++/* X716: Samsung WLAN.HSP.2.0 firmware can wedge without crashing (no RDDM):
++ * it stops completing scans and stops returning WMI credits, and never
++ * recovers on its own.  Restart it the same way an MHI SYS_ERR does.
++ */
++static bool ath11k_fw_stall_recovery = true;
++module_param_named(fw_stall_recovery, ath11k_fw_stall_recovery, bool, 0644);
++MODULE_PARM_DESC(fw_stall_recovery,
++		 "Restart firmware that stops servicing WMI (lost scan abort, no WMI credits)");
++
+ static const struct ath11k_hw_params ath11k_hw_params[] = {
+ 	{
+ 		.hw_rev = ATH11K_HW_IPQ8074,
+@@ -2646,6 +2655,31 @@
+ }
+ EXPORT_SYMBOL(ath11k_core_pre_init);
+ 
++void ath11k_core_fw_stall_recover(struct ath11k_base *ab, const char *reason)
++{
++	if (!READ_ONCE(ath11k_fw_stall_recovery))
++		return;
++
++	/* System suspend power-cycles the firmware anyway (default PM policy:
++	 * suspend_late powers it down, resume_early boots it again), and a
++	 * reset racing the PM core is worse than the stall.
++	 */
++	if (READ_ONCE(ab->pm_transition))
++		return;
++
++	if (!test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags) ||
++	    test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags) ||
++	    test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags) ||
++	    test_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags) ||
++	    work_pending(&ab->reset_work))
++		return;
++
++	ath11k_warn(ab, "firmware stopped responding (%s), restarting it\n",
++		    reason);
++	queue_work(ab->workqueue_aux, &ab->reset_work);
++}
++EXPORT_SYMBOL(ath11k_core_fw_stall_recover);
++
+ static int ath11k_core_pm_notify(struct notifier_block *nb,
+ 				 unsigned long action, void *nouse)
+ {
+@@ -2654,11 +2688,18 @@
+ 
+ 	switch (action) {
+ 	case PM_SUSPEND_PREPARE:
++		WRITE_ONCE(ab->pm_transition, true);
+ 		ab->actual_pm_policy = ab->pm_policy;
+ 		break;
+ 	case PM_HIBERNATION_PREPARE:
++		WRITE_ONCE(ab->pm_transition, true);
+ 		ab->actual_pm_policy = ATH11K_PM_DEFAULT;
+ 		break;
++	case PM_POST_SUSPEND:
++	case PM_POST_HIBERNATION:
++	case PM_POST_RESTORE:
++		WRITE_ONCE(ab->pm_transition, false);
++		break;
+ 	default:
+ 		break;
+ 	}
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -294,6 +294,14 @@
+ 	return ret;
+ }
+ 
++/* X716 test hook: the next WMI command behaves as if the firmware stopped
++ * returning WMI credits (3 s wait, -EAGAIN), so the stall recovery path
++ * can be exercised on demand.  One-shot; clears itself.
++ */
++static bool ath11k_wmi_stall_test;
++module_param_named(wmi_stall_test, ath11k_wmi_stall_test, bool, 0644);
++MODULE_PARM_DESC(wmi_stall_test, "Test only: simulate one firmware WMI stall");
++
+ int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
+ 			u32 cmd_id)
+ {
+@@ -303,7 +311,11 @@
+ 
+ 	might_sleep();
+ 
+-	if (ab->hw_params.credit_flow) {
++	if (unlikely(READ_ONCE(ath11k_wmi_stall_test))) {
++		WRITE_ONCE(ath11k_wmi_stall_test, false);
++		schedule_timeout_uninterruptible(WMI_SEND_TIMEOUT_HZ);
++		ret = -EAGAIN;
++	} else if (ab->hw_params.credit_flow) {
+ 		wait_event_timeout(wmi_ab->tx_credits_wq, ({
+ 			ret = ath11k_wmi_cmd_send_nowait(wmi, skb, cmd_id);
+ 
+@@ -325,8 +337,10 @@
+ 			}), WMI_SEND_TIMEOUT_HZ);
+ 	}
+ 
+-	if (ret == -EAGAIN)
++	if (ret == -EAGAIN) {
+ 		ath11k_warn(wmi_ab->ab, "wmi command %d timeout\n", cmd_id);
++		ath11k_core_fw_stall_recover(ab, "no WMI credits returned");
++	}
+ 
+ 	if (ret == -ENOBUFS)
+ 		ath11k_warn(wmi_ab->ab, "ce desc not available for wmi command %d\n",
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -3962,6 +3962,7 @@
+ 		ath11k_warn(ar->ab,
+ 			    "failed to receive scan abort comple: timed out\n");
+ 		ret = -ETIMEDOUT;
++		ath11k_core_fw_stall_recover(ar->ab, "scan abort not completed");
+ 	} else if (ret > 0) {
+ 		ret = 0;
+ 	}

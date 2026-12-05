@@ -908,6 +908,23 @@ board-specific.
   an off-grid value fails outright. **measured** (see
   `docs/porting-log.md`'s Session 8 bisection).
 
+- **WLAN PCIe link, stock vs mainline** (2026-12-05, Session 31 addendum):
+  this unit's stock DTBO `fragment@125` (`&pcie0`) sets
+  `qcom,target-link-speed = <2>` (Gen2) and `qcom,no-l0s-supported`.
+  **measured** (dtbo.emmc.win from the 2026-09-04 backup). Mainline trains
+  Gen3 x1 and enables L0s, L1, L1.1, L1.2. Not known to matter.
+- **PCIe0 Root Port advertises a hotplug slot** (`SltCap: HotPlug+
+  Surprise+`, DWC default). Without `CONFIG_HOTPLUG_PCI_PCIE` the PCI core
+  then keeps the Root Port in D0 in suspend and the WLAN link can never
+  reach L2; `pcie-qcom-soldered-root-port-no-hotplug.patch` clears it.
+  **measured**. WLAN endpoint PM cap: `PME(D0+,D3hot+,D3cold+)`.
+- **After ath11k's suspend_late SoC reset the WLAN endpoint does not ack
+  PME_Turn_Off** (`Timeout waiting for L2 entry! LTSSM: 0x12` every
+  suspend, non-fatal). **measured**.
+- **Toggling WLAN_EN across suspend while BT is up lost Bluetooth once in
+  38 cycles** (kernel #8; `hci0` unrecoverable until reboot), so the
+  endpoint stays powered across suspend. **measured**, single occurrence.
+
 ## Camera (Camera bring-up session)
 
 Real-hardware bring-up happened 2026-09-15 (kernel v7.2.0-dirty #85, this
