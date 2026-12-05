@@ -72,7 +72,9 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 - [ ] Kernel #10 optimized (ThinLTO, PREEMPT_DYNAMIC/LAZY, RCU_LAZY, TEO, sched_ext) A/B measured
 - [ ] Lowpower cmdline flashed
 - [ ] Before/after summary in out/perf-20261205/summary.md
-- [~] Flatpak-install hang (boot -2, #10): no capture survived (ramoops region loses contents across reboots); ICE clock 201.5 -> 100 MHz (201.5 is out of spec at the LOW_SVS CX the HLOS votes) in out/kernel-opt10b/flash/vendor_boot.img — needs flash; not reproduced in 13 min of synthetic I/O + memory stress
+- [~] Flatpak-install hang (boot -2, #10): no capture survived (ramoops region loses contents across reboots); ICE clock 201.5 -> 100 MHz (201.5 is out of spec at the LOW_SVS CX the HLOS votes) in out/kernel-opt10b (superseded by #10d: override removed); not reproduced in 13 min of synthetic I/O + memory stress
+- [x] Kernel #10d (2026-12-05, flashed vendor_boot only): ICE clock override removed entirely (DTB byte-identical to #9's; ICE 19.2 MHz); #10b (100 MHz) superseded, never flashed. Regression + 3x rtcwake OK; fio seqread back to 303 MB/s (#10: 414), out/perf-20261205/k10d/
+- [-] Kernel #10c crash capture: ramoops region decays across the cold PSCI reset (DBGC header + bit-flipped text, ecc 0); a warm reset test (reboot mode warm) left the tablet unresponsive, needs a force-restart; #10c not built
 
 ## Still needs the user
 - Listen for the camera click across a few cold boots

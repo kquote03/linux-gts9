@@ -6743,3 +6743,71 @@ loses its contents across every reboot now (move it, or use the Gunyah
 automatic reset). Giving GCC a CX power domain (so UFS/USB OPP votes reach
 RPMh) is the proper fix for the vote, but no mainline Snapdragon 8-series
 DT does it yet; not attempted.
+
+## Session 32 addendum — 2026-12-05 — Kernel #10c crash capture: warm-reset test wedged the tablet (work stopped)
+
+**Ramoops region is not random, it decays.** On #10 (boot 0, after a clean
+cold reboot) `/sys/kernel/debug/x716_ramoops/previous` still starts with the
+`DBGC` zone signature and holds recognisable console text from the previous
+boot ("serviceManager", "SELinux ... permissive=1", "Restarting tasks") with
+roughly one flipped bit every few bytes (bit density 0.514). ramoops runs
+with `ecc: 0`, so every zone header check fails and pstore shows nothing.
+Hypothesis: Linux reboots with PSCI SYSTEM_RESET (`/sys/kernel/reboot/mode`
+= `cold`), a PMIC hard reset that does not keep DDR in self-refresh; a warm
+reset (PSCI 1.1 SYSTEM_RESET2, what downstream last_kmsg relies on) should
+keep it.
+
+**Test (21:41:21):** marker written to `/dev/kmsg`, `echo warm >
+/sys/kernel/reboot/mode`, `systemctl reboot`. The USB gadget disconnected
+at 21:41:27 and **nothing enumerated on the host afterwards** (no gadget
+network, no adb, no Samsung/Qualcomm USB ID) for >6 min. Treated per the
+brief as "does not come back": work stopped, the user has to force-restart
+(vol-down + power). The sysfs mode is not persistent, so the next boot is
+back to `cold`. Not yet known whether the tablet hung in the hypervisor/TZ
+SYSTEM_RESET2 path, sat in a Samsung upload/debug screen, or powered off;
+the screen state should be checked before the force-restart.
+
+**Consequence.** `reboot=warm` must not be shipped (cmdline or tmpfiles).
+Remaining crash-capture options: ramoops with ECC (`ecc_size`) to survive
+the decay (the observed error rate may exceed what RS(16) per 255-byte
+block can correct), or let the Samsung bootloader's own sec_log path keep
+the log (`sec-log-buf-region@880200000`, read from TWRP). Kernel #10c was
+not built yet; nothing flashed.
+
+Watchdog survey (no change made): the 7.2 tree has `drivers/watchdog/gunyah_wdt.c`
+(`CONFIG_GUNYAH_WATCHDOG`, off in #10); qcom_scm registers the `gunyah-wdt`
+platform device when the Gunyah SMCCC watchdog service answers, so no DT
+node is needed. Max timeout is 32 s. `/dev/watchdog` does not exist on #10.
+
+## Session 32 addendum — 2026-12-05 — Kernel #10d: UFS ICE clock override removed (flashed)
+
+**Decision (user).** Drop the `&ice` `assigned-clock-rates` override entirely
+(neither 201.5 MHz from #10 nor 100 MHz from #10b, which was never flashed) and keep
+everything else of #10. Reason: the HLOS CX vote never reaches RPMh (GCC has no CX
+power domain in `sm8550.dtsi`), so any ICE rate above the boot default runs at
+LOW_SVS; suspected in the flatpak-install freeze. Revisit only with a proper GCC CX
+power-domain fix. The DTS now carries a comment in place of the node.
+
+**Build.** `make … O=out/kernel-opt10 qcom/sm8550-samsung-x716b.dtb` gives DTB
+`01099a92…`, byte-identical to the #7 build (Session 31). Real `local-bd-address`
+copied in from the deployed #10 DTB with `fdtput`. The result decompiles identical to
+the deployed #10 DTB minus the two ICE properties, and is **byte-identical to #9's
+deployed DTB**. `out/kernel-opt10d/flash/`: `vendor_boot.img` (a741182d…) = deployed
+#10 vendor_boot header/ramdisk/cmdline (ramdisk also equals #9's) + new DTB + AVB hash
+footer; `boot.img` = #10's (a39754c0…), unchanged. SHA256SUMS there.
+
+**Flash.** TWRP (2 min wait), backup `backups/boot-set-20261205-twrp-pre-kernel10d/`
+(vendor_boot 2e761137… = #10), `flash-boot-set.sh vendor_boot=…`, readback OK; back
+on Fedora ~30 s after `adb reboot`. Rollback: `out/kernel-opt10/flash/vendor_boot.img`.
+
+**Verified on #10d.** `uname -v` #10; `gcc_ufs_phy_ice_core_clk` 19.2 MHz; kwin,
+touch (fts1ba90a) + S Pen input devices, Wi-Fi connected (5 GHz VHT80, ~17 MB/s
+internet download), BT powered, speaker sink, `cam -l` back + front, charging, clock
+synced; failed units: only `gts9wifi-wait-sensor-proxy` (known). 3x `rtcwake -m mem
+-s 20`: all resumed, Wi-Fi reconnected, no GMU/HFI errors.
+
+**fio** (`out/perf-20261205/k10d/`, MB/s; baseline #9 / #10 / #10d): randread 4k qd1
+23.5 / 30.0 / 39.7; qd32 289 / 535 / 295; randwrite 4k qd1 28.6 / 46.0 / 59.6; qd32
+212 / 241 / 213; seqread 1M 303 / 414 / 303; seqwrite 1M 273 / 274 / 246. Encrypted
+reads are back at the ~300 MB/s ICE cap of #9 as expected; low-queue-depth latency
+keeps the #10 gains (TEO/tuned, not ICE).
