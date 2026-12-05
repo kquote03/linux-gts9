@@ -36,6 +36,8 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 
 - [x] Clock: NTP was never running (gts9wifi-chronyd alias collided with chronyd.service) — stock chronyd enabled and syncing; read-only PMIC RTC + saved offset restores the time at boot (gts9-rtc-offset; real reboot verified 2026-12-05: correct at 6.8 s, NTP correction 7.9 ms)
 
+- [x] BLE keyboard did not reconnect after sleep: it hops to address+1 after the reconnect lost during suspend; `gts9-bt-trust --aliases N` accepts its pairing on the next N addresses (user-confirmed 2026-12-05)
+
 ## C. Responsiveness
 - [x] zram zstd 1.5x + swappiness 150 + page-cluster 0, swappiness=1 removed (applied live; 9.7G zram confirmed after reboot)
 - [x] systemd-oomd policy applied; MGLRU min_ttl_ms left 0 (higher values OOM-killed with swap free)

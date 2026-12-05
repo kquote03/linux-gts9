@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# gts9-bt-trust: make a Bluetooth keyboard, mouse or other device reconnect
+# by itself after reboots and sleep.
+#
+# Usage:
+#   gts9-bt-trust AA:BB:CC:DD:EE:FF [...]   pair if needed, trust, allow
+#                                           wake, connect
+#   gts9-bt-trust --aliases N AA:BB:...     also accept the device under the
+#                                           next N addresses (root; see below)
+#   gts9-bt-trust --untrust AA:BB:...       stop trusting (keeps the pairing)
+#   gts9-bt-trust --list                    paired devices and their state
+#
+# What it sets, per device (all stored by BlueZ in /var/lib/bluetooth, so it
+# survives reboots):
+#   Trusted=yes      incoming reconnections are accepted without asking an
+#                    agent; for BLE keyboards/mice (HID over GATT) BlueZ then
+#                    keeps the device in the controller's auto-connect list
+#   WakeAllowed=yes  the device may wake the tablet from sleep
+# If the device is not paired yet, put it in pairing mode first; a keyboard
+# may ask you to type the passkey shown here and press Enter.
+#
+# Address-hopping keyboards: some cheap BLE keyboards, when a reconnect
+# fails (the tablet disconnects them on suspend and is asleep when they retry
+# a few ms later), come back under their address + 1, + 2, ... with the same
+# pairing keys, and are ignored because BlueZ only knows the first address.
+# --aliases N copies the pairing to the next N addresses (last byte + 1..N)
+# so the tablet reconnects whichever one the keyboard uses; this restarts
+# bluetoothd once.  The copies show up as "<name> (alt NN)"; remove one with
+# "bluetoothctl remove ADDRESS".  The link is still encrypted with the
+# original key, so only the real keyboard can use the copies.
+set -euo pipefail
+
+die() { echo "gts9-bt-trust: $*" >&2; exit 1; }
+say() { echo "== $*"; }
+
+command -v bluetoothctl >/dev/null || die "bluetoothctl not found (install bluez)"
+
+valid_mac() { [[ $1 =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]]; }
+
+prop() { # prop MAC Name -> value of "Name:" from bluetoothctl info
+	bluetoothctl info "$1" 2>/dev/null | sed -n "s/^[[:space:]]*$2: //p" | head -1
+}
+
+list() {
+	printf '%-17s  %-7s %-7s %-9s %s\n' ADDRESS TRUSTED WAKE CONNECTED NAME
+	bluetoothctl devices Paired | while read -r _ mac name; do
+		printf '%-17s  %-7s %-7s %-9s %s\n' "$mac" "$(prop "$mac" Trusted)" \
+			"$(prop "$mac" WakeAllowed)" "$(prop "$mac" Connected)" "$name"
+	done
+}
+
+ensure_powered() {
+	[ "$(bluetoothctl show | sed -n 's/^[[:space:]]*Powered: //p')" = yes ] ||
+		bluetoothctl power on >/dev/null || die "cannot power on the Bluetooth adapter"
+}
+
+pair() {
+	local mac=$1
+	if ! bluetoothctl info "$mac" >/dev/null 2>&1; then
+		say "$mac: not known yet, scanning for up to 30 s (put it in pairing mode)"
+		local i
+		bluetoothctl --timeout 30 scan on >/dev/null 2>&1 &
+		local scan=$!
+		for i in $(seq 30); do
+			bluetoothctl info "$mac" >/dev/null 2>&1 && break
+			sleep 1
+		done
+		kill "$scan" 2>/dev/null || true
+		wait "$scan" 2>/dev/null || true
+		bluetoothctl info "$mac" >/dev/null 2>&1 ||
+			die "$mac: not found; is it in pairing mode and in range?"
+	fi
+	say "$mac: pairing (type the passkey on the device if one is shown)"
+	bluetoothctl --timeout 60 --agent KeyboardDisplay pair "$mac" | grep -vE '^\[(CHG|NEW|DEL)\]' || true
+	[ "$(prop "$mac" Paired)" = yes ] || die "$mac: pairing failed"
+}
+
+trust() {
+	local mac=$1
+	valid_mac "$mac" || die "not a Bluetooth address: $mac"
+	mac=${mac^^}
+	ensure_powered
+	[ "$(prop "$mac" Paired)" = yes ] || pair "$mac"
+	bluetoothctl trust "$mac" >/dev/null || die "$mac: trust failed"
+	# WakeAllowed only exists for devices that can wake the host (HID).
+	bluetoothctl wake "$mac" on >/dev/null 2>&1 || true
+	if [ "$(prop "$mac" Connected)" != yes ]; then
+		say "$mac: connecting (press a key / move the mouse if it is asleep)"
+		bluetoothctl --timeout 20 connect "$mac" >/dev/null 2>&1 || true
+	fi
+	say "$mac ($(prop "$mac" Alias)): trusted=$(prop "$mac" Trusted)" \
+		"wake=$(prop "$mac" WakeAllowed) connected=$(prop "$mac" Connected)"
+}
+
+add_aliases() { # add_aliases MAC N
+	local mac=${1^^} n=$2 adapter dir base last i alias name
+	[ "$(id -u)" = 0 ] || die "--aliases needs root (sudo)"
+	[[ $n =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 32 ] || die "--aliases takes 1..32"
+	adapter=$(bluetoothctl show | sed -n 's/^Controller \([0-9A-F:]*\).*/\1/p' | head -1)
+	dir=/var/lib/bluetooth/$adapter
+	[ -f "$dir/$mac/info" ] || die "$mac: no pairing stored in $dir"
+	grep -q '^\[LongTermKey\]' "$dir/$mac/info" || die "$mac: not a bonded BLE device; aliases only help those"
+	name=$(sed -n 's/^Name=//p' "$dir/$mac/info" | head -1)
+	base=${mac%:*} last=$((16#${mac##*:}))
+	for i in $(seq "$n"); do
+		alias=$(printf '%s:%02X' "$base" $(((last + i) % 256)))
+		if [ -e "$dir/$alias" ]; then
+			say "$alias: already known, left as is"
+			continue
+		fi
+		cp -a "$dir/$mac" "$dir/$alias"
+		sed -i "/^Alias=/d; s/^\[General\]$/[General]\nAlias=${name:-device} (alt ${alias##*:})/" "$dir/$alias/info"
+		say "$alias: accepts $mac's pairing"
+	done
+	systemctl restart bluetooth
+	sleep 2
+}
+
+[ $# -gt 0 ] || { sed -n '4,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2; }
+aliases=0
+if [ "$1" = --aliases ]; then
+	[ $# -ge 3 ] || die "usage: gts9-bt-trust --aliases N ADDRESS..."
+	aliases=$2
+	shift 2
+fi
+case $1 in
+-h|--help) sed -n '4,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+-l|--list) list ;;
+--untrust)
+	shift
+	for mac in "$@"; do
+		valid_mac "$mac" || die "not a Bluetooth address: $mac"
+		bluetoothctl untrust "${mac^^}" >/dev/null && say "${mac^^}: no longer trusted"
+	done ;;
+-*) die "unknown option: $1 (see --help)" ;;
+*)
+	for mac in "$@"; do
+		trust "$mac"
+		[ "$aliases" = 0 ] || add_aliases "$mac" "$aliases"
+	done ;;
+esac
