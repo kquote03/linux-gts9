@@ -1,0 +1,76 @@
+From: GTS9 port (local, not upstream) <noreply@localhost>
+Subject: [PATCH] wifi: ath11k: don't re-apply an unchanged regdomain
+
+Session 33 (docs/porting-log.md, channels addendum). On every vdev create
+(nmcli radio wifi on, resume) the HSP firmware repeats its WMI regulatory
+channel-list event with the same rules. ath11k re-applied it with
+regulatory_set_wiphy_regd(), so cfg80211 sent NL80211_CMD_WIPHY_REG_CHANGE;
+the regd work sits on ab->workqueue behind the channel-list work, which
+waits for the running scan, so the event arrived just as the first scan
+finished. wpa_supplicant 2.11 never initialises is_6ghz_enabled, treats the
+first channel-list change after it starts as "6 GHz was enabled"
+(crossed_6ghz_dom) and discards that full scan: radio on -> connected took
+~8.7 s (two ~3.8 s scans) instead of ~4.9 s.
+
+When the regd to apply equals wiphy->regd, skip the cfg80211 update and only
+re-send the firmware's scan channel list (what the cfg80211 round trip via
+ath11k_reg_notifier would have ended in). A real change is applied as before.
+
+Applied with GTS9_WIFI_S33=1 (ath11k-s33-03NN: local behaviour fixes).
+
+---
+--- a/drivers/net/wireless/ath/ath11k/reg.c
++++ b/drivers/net/wireless/ath/ath11k/reg.c
+@@ -1056,12 +1056,52 @@
+ 	return -EINVAL;
+ }
+ 
++/* X716: true when the regd ath11k_regd_update() would apply is the one
++ * cfg80211 already has.
++ */
++static bool ath11k_regd_unchanged(struct ath11k *ar)
++{
++	struct ath11k_base *ab = ar->ab;
++	const struct ieee80211_regdomain *cur, *next;
++	bool same = false;
++
++	rcu_read_lock();
++	spin_lock_bh(&ab->base_lock);
++	next = ab->new_regd[ar->pdev_idx] ?: ab->default_regd[ar->pdev_idx];
++	cur = rcu_dereference(ar->hw->wiphy->regd);
++	if (cur && next && cur->n_reg_rules == next->n_reg_rules &&
++	    cur->dfs_region == next->dfs_region &&
++	    !memcmp(cur->alpha2, next->alpha2, 2) &&
++	    !memcmp(cur->reg_rules, next->reg_rules,
++		    next->n_reg_rules * sizeof(next->reg_rules[0])))
++		same = true;
++	spin_unlock_bh(&ab->base_lock);
++	rcu_read_unlock();
++
++	return same;
++}
++
+ void ath11k_regd_update_work(struct work_struct *work)
+ {
+ 	struct ath11k *ar = container_of(work, struct ath11k,
+ 					 regd_update_work);
+ 	int ret;
+ 
++	/* X716: the firmware repeats its regulatory event on every vdev
++	 * create (radio on, resume) with the same rules. Re-applying them
++	 * makes cfg80211 send a regdomain-change event anyway, and
++	 * wpa_supplicant 2.11 treats the first one after it starts as "6 GHz
++	 * was enabled" and throws away its first full scan (~3.8 s lost per
++	 * radio on). Only refresh the firmware's scan channel list, which is
++	 * what the cfg80211 round trip would have ended in.
++	 */
++	if (ath11k_regd_unchanged(ar)) {
++		ath11k_dbg(ar->ab, ATH11K_DBG_REG,
++			   "regd unchanged, refreshing the channel list only\n");
++		ath11k_reg_update_chan_list(ar, true);
++		return;
++	}
++
+ 	ret = ath11k_regd_update(ar);
+ 	if (ret) {
+ 		/* Firmware has already moved to the new regd. We need

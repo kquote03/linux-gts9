@@ -1,0 +1,77 @@
+From: GTS9 port (local, not upstream) <noreply@localhost>
+Subject: [PATCH] wifi: ath11k: keep a user-set country over the firmware's 11d
+
+Session 33 (docs/porting-log.md): with CONFIG_ATH_REG_DYNAMIC_USER_REG_HINTS
+a cfg80211 user hint (iw reg set CC) reaches ath11k_reg_notifier, which sends
+WMI_SET_CURRENT_COUNTRY, stops the firmware 11d scan and sets
+regdom_set_by_user (no new 11d scan is started after that). v7.2 already
+re-sends ar->alpha2 after resume (ath11k_core_resume_default) and after
+recovery. Two gaps remain, both closed here:
+
+- When the firmware's 11d had already switched to the requested country,
+  the notifier returned early ("Country is already set") without stopping
+  11d or marking the country as user-set.
+- An 11d "new country" event that was already in flight when the user
+  country was set still overwrote ar->alpha2 (ath11k_update_11d), so the
+  next resume/recovery restored the 11d country, not the user's.
+
+Also log (info, no addresses) when the user country is applied, when an 11d
+result is ignored and when the firmware's 11d switches the country, so the
+switches are visible without debug_mask (which floods the journal, Session
+31). Applied with GTS9_WIFI_S33=1 (ath11k-s33-03NN: local behaviour fixes).
+
+---
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c	2026-12-06 12:50:45.995625563 +0400
+@@ -2408,10 +2408,23 @@ static void ath11k_update_11d(struct wor
+ 		pdev = &ab->pdevs[i];
+ 		ar = pdev->ar;
+ 
++		/* X716: a country set by the user (cfg80211 user hint) wins
++		 * over a late 11d result; keep ar->alpha2, which resume and
++		 * recovery send back to the firmware.
++		 */
++		if (ar->regdom_set_by_user) {
++			ath11k_info(ab, "ignoring 11d country %c%c, country set by user\n",
++				    ab->new_alpha2[0], ab->new_alpha2[1]);
++			continue;
++		}
++
+ 		spin_lock_bh(&ab->base_lock);
+ 		memcpy(&ar->alpha2, &ab->new_alpha2, 2);
+ 		spin_unlock_bh(&ab->base_lock);
+ 
++		ath11k_info(ab, "11d: firmware switched country to %c%c\n",
++			    ar->alpha2[0], ar->alpha2[1]);
++
+ 		ath11k_dbg(ab, ATH11K_DBG_WMI, "update 11d new cc %c%c for pdev %d\n",
+ 			   ar->alpha2[0], ar->alpha2[1], i);
+ 
+--- a/drivers/net/wireless/ath/ath11k/reg.c
++++ b/drivers/net/wireless/ath/ath11k/reg.c	2026-12-06 12:50:45.995487382 +0400
+@@ -87,7 +87,12 @@ ath11k_reg_notifier(struct wiphy *wiphy,
+ 
+ 	if (!ath11k_regdom_changes(ar, request->alpha2)) {
+ 		ath11k_dbg(ar->ab, ATH11K_DBG_REG, "Country is already set\n");
+-		return;
++		/* X716: the firmware's 11d may already have picked this
++		 * country; still make the user's choice authoritative (stop
++		 * 11d, restore it on resume/recovery).
++		 */
++		memcpy(&ar->alpha2, request->alpha2, 2);
++		goto user_set;
+ 	}
+ 
+ 	/* Set the country code to the firmware and will receive
+@@ -111,8 +116,11 @@ ath11k_reg_notifier(struct wiphy *wiphy,
+ 				    "INIT Country code set to fw failed : %d\n", ret);
+ 	}
+ 
++user_set:
+ 	ath11k_mac_11d_scan_stop(ar);
+ 	ar->regdom_set_by_user = true;
++	ath11k_info(ar->ab, "country %c%c set by user, 11d scan off\n",
++		    request->alpha2[0], request->alpha2[1]);
+ }
+ 
+ int ath11k_reg_update_chan_list(struct ath11k *ar, bool wait)

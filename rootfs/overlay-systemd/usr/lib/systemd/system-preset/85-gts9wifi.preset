@@ -32,6 +32,7 @@ enable gts9-rtc-offset-restore.service
 enable gts9-rtc-offset-save.timer
 enable gts9-gpu-hang-watchdog.service
 enable gts9-wifi-eventlog.service
+enable gts9-wifi-country.path
 enable gts9wifi-audio-init.service
 # Power profiles for the KDE/GNOME applet: tuned + tuned-ppd with the gts9
 # profiles (/etc/tuned/ppd.conf).

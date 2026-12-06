@@ -718,7 +718,7 @@ for unit in \
 	gts9wifi-grow-rootfs \
 	gts9wifi-usb-net gts9wifi-wifi-recover gts9wifi-sensor-registry-perms \
 	gts9wifi-x11-dir-fix.timer chronyd \
-	gts9-rtc-offset-restore gts9-rtc-offset-save.timer gts9-gpu-hang-watchdog gts9-wifi-eventlog \
+	gts9-rtc-offset-restore gts9-rtc-offset-save.timer gts9-gpu-hang-watchdog gts9-wifi-eventlog gts9-wifi-country.path \
 	mnt-vendor-persist.mount vendor-dsp.mount vendor-firmware_mnt.mount
 do
 	run_chroot /usr/bin/systemctl enable "$unit" >/dev/null 2>&1 \

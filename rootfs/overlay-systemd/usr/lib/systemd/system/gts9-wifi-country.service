@@ -1,0 +1,10 @@
+[Unit]
+Description=Set the Wi-Fi regulatory country from the timezone or /etc/gts9/wifi-country
+Documentation=file:///usr/libexec/gts9-wifi-country
+# At boot the udev rule (73-gts9-wifi-regdb.rules) does this; this unit is
+# for later timezone/override changes (gts9-wifi-country.path).
+ConditionDirectoryNotEmpty=/sys/class/ieee80211
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gts9-wifi-country
