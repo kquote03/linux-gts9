@@ -9,4 +9,8 @@
 # root.  ath11k's phy0 is self-managed: its channels come from the
 # firmware (board default US, 11d may switch it), not from this database.
 # See docs/porting-log.md, Session 32 Wi-Fi addendum.
-ACTION=="add", SUBSYSTEM=="ieee80211", RUN+="/usr/bin/iw reg reload"
+#
+# Then set the country (timezone or /etc/gts9/wifi-country) as a cfg80211
+# user hint, so ath11k starts on it instead of US-then-11d; needs kernel
+# #11b to reach the firmware, harmless before.  Session 33 addendum.
+ACTION=="add", SUBSYSTEM=="ieee80211", RUN+="/usr/bin/iw reg reload", RUN+="/usr/libexec/gts9-wifi-country"

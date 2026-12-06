@@ -1,0 +1,11 @@
+[Unit]
+Description=Re-apply the Wi-Fi country when the timezone or /etc/gts9/wifi-country changes
+Documentation=file:///usr/libexec/gts9-wifi-country
+
+[Path]
+PathChanged=/etc/localtime
+PathChanged=/etc/gts9/wifi-country
+Unit=gts9-wifi-country.service
+
+[Install]
+WantedBy=paths.target

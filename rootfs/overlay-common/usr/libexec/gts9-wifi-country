@@ -1,0 +1,89 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# Set the Wi-Fi regulatory country (cfg80211 user hint, "iw reg set CC").
+#
+# ath11k's phy is self-managed: without a country it starts on the board
+# file's default (US) and the firmware's own 802.11d logic later switches it
+# to the country the APs around advertise, which on this tablet coincided
+# with unanswered authentication and a 6 s scan stall (docs/porting-log.md,
+# Session 33). Kernel #11b (CONFIG_ATH_REG_DYNAMIC_USER_REG_HINTS + patch
+# ath11k-s33-0301) passes a user hint to the firmware; ath11k then stops its
+# 11d scan for the rest of the boot and re-sends the country after every
+# resume and firmware recovery. On an older kernel the hint only sets the
+# global (non-ath11k) regdomain, which is harmless.
+#
+# Country, first match wins:
+#   1. /etc/gts9/wifi-country: a two-letter ISO 3166 code ("DE"), or "auto"
+#      to set nothing and leave the firmware's 11d in charge (travel without
+#      changing the timezone). Lines starting with # are ignored.
+#   2. The system timezone (/etc/localtime -> zone.tab, else the first
+#      country of zone1970.tab). UTC/Etc zones map to nothing: 11d stays on.
+# Changing the timezone or the file re-runs this (gts9-wifi-country.path).
+#
+#   gts9-wifi-country           apply
+#   gts9-wifi-country --print   only print the country it would set
+set -u
+export LC_ALL=C
+CONF=${GTS9_WIFI_COUNTRY_CONF:-/etc/gts9/wifi-country}
+ZONEINFO=${GTS9_ZONEINFO:-/usr/share/zoneinfo}
+LOCALTIME=${GTS9_LOCALTIME:-/etc/localtime}
+
+log() {
+	if [ "${mode:-}" = print ]; then echo "$*" >&2; return; fi
+	logger -t gts9-wifi-country -- "$*" 2>/dev/null || echo "gts9-wifi-country: $*" >&2
+}
+
+from_conf() {
+	[ -r "$CONF" ] || return 1
+	v=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$CONF" | grep -m1 . ) || return 1
+	printf '%s\n' "$v"
+}
+
+from_timezone() {
+	# One level only: a zone file may itself be a link to another zone.
+	tz=$(readlink "$LOCALTIME" 2>/dev/null) || return 1
+	case $tz in
+	*/zoneinfo/*) tz=${tz#*/zoneinfo/} ;;
+	*) return 1 ;;
+	esac
+	case $tz in posix/*|right/*) tz=${tz#*/} ;; esac
+	cc=$(awk -v z="$tz" '!/^#/ && $3 == z { print $1; exit }' "$ZONEINFO/zone.tab" 2>/dev/null)
+	if [ -z "$cc" ]; then
+		cc=$(awk -v z="$tz" '!/^#/ && $3 == z { split($1, c, ","); print c[1]; exit }' \
+			"$ZONEINFO/zone1970.tab" 2>/dev/null)
+	fi
+	[ -n "$cc" ] || return 1
+	printf '%s\n' "$cc"
+}
+
+mode=apply
+[ "${1:-}" = --print ] && mode=print
+
+src=$CONF
+if ! cc=$(from_conf); then
+	src="timezone"
+	cc=$(from_timezone) || cc=
+fi
+cc=$(printf '%s' "$cc" | tr '[:lower:]' '[:upper:]')
+
+case $cc in
+AUTO|"")
+	log "no country ($src): leaving the firmware's 802.11d in charge"
+	[ "$mode" = print ] && echo auto
+	exit 0 ;;
+00|[!A-Z]*|?[!A-Z]*|???*)
+	log "ignoring invalid country '$cc' from $src"
+	exit 1 ;;
+esac
+
+if [ "$mode" = print ]; then
+	echo "$cc"
+	exit 0
+fi
+if /usr/bin/iw reg set "$cc"; then
+	log "country $cc from $src"
+else
+	log "iw reg set $cc failed"
+	exit 1
+fi

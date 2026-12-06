@@ -64,7 +64,31 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual({k: v for k, v in ten.items() if k != 'CONFIG_LOCALVERSION'},
                              {k: v for k, v in eleven.items() if k != 'CONFIG_LOCALVERSION'})
         script = (ROOT / 'scripts/build-mainline-kernel.sh').read_text()
-        self.assertIn('opt10|opt11) KCFLAGS="${KCFLAGS:+$KCFLAGS }-mtune=cortex-a715"', script)
+        self.assertIn('opt10|opt11|opt11b) KCFLAGS="${KCFLAGS:+$KCFLAGS }-mtune=cortex-a715"', script)
+
+    def test_opt11b_profile_adds_only_wifi_user_country_hints(self):
+        import subprocess
+        import sys
+        src = str(ROOT / 'kernel/config/config-x716-optimized.fragment')
+        with tempfile.TemporaryDirectory() as tmp:
+            outs = {}
+            for profile in ('opt11', 'opt11b'):
+                outs[profile] = Path(tmp) / f'{profile}.fragment'
+                subprocess.run([sys.executable, str(ROOT / 'scripts/kernel-optimization-profile.py'), profile,
+                                src, str(outs[profile])], check=True)
+            eleven, eleven_b = verify.parse(outs['opt11']), verify.parse(outs['opt11b'])
+            self.assertEqual(eleven_b['CONFIG_LOCALVERSION'], '"-x716-opt-11b"')
+            added = {k: v for k, v in eleven_b.items() if k not in eleven}
+            self.assertEqual(added, {'CONFIG_EXPERT': 'y', 'CONFIG_CFG80211_CERTIFICATION_ONUS': 'y',
+                                     'CONFIG_ATH_REG_DYNAMIC_USER_REG_HINTS': 'y',
+                                     'CONFIG_ATH_REG_DYNAMIC_USER_CERT_TESTING': 'n',
+                                     'CONFIG_CFG80211_REG_CELLULAR_HINTS': 'n',
+                                     'CONFIG_CFG80211_REG_RELAX_NO_IR': 'n'})
+            self.assertEqual({k: v for k, v in eleven.items() if k != 'CONFIG_LOCALVERSION'},
+                             {k: v for k, v in eleven_b.items() if k in eleven and k != 'CONFIG_LOCALVERSION'})
+        script = (ROOT / 'scripts/build-mainline-kernel.sh').read_text()
+        self.assertIn("s33_glob='ath11k-s33-0[023]*.patch'", script)
+        self.assertTrue(list((ROOT / 'kernel/patches').glob('ath11k-s33-03*.patch')))
 
 
 if __name__ == '__main__':

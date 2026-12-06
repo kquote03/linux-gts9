@@ -76,5 +76,13 @@ Hard limits: no writes to firmware partitions, no newer Samsung firmware, no rep
 - [x] Kernel #10d (2026-12-05, flashed vendor_boot only): ICE clock override removed entirely (DTB byte-identical to #9's; ICE 19.2 MHz); #10b (100 MHz) superseded, never flashed. Regression + 3x rtcwake OK; fio seqread back to 303 MB/s (#10: 414), out/perf-20261205/k10d/
 - [-] Kernel #10c crash capture: ramoops region decays across the cold PSCI reset (DBGC header + bit-flipped text, ecc 0); a warm reset test (reboot mode warm) left the tablet unresponsive, needs a force-restart; #10c not built
 
+## G. Wi-Fi (Session 33, 2026-12-06)
+- [x] Baseline on #10/#10d: home 5 GHz + 2.4 GHz, reconnect/suspend/storm/soak/throughput (out/wifi-20261206/)
+- [x] Country from the timezone at boot (kernel #11b: user reg hints + ath11k-s33-0301 + gts9-wifi-country): phy AE from boot, no US phase, no 11d switch, kept across resume
+- [x] Ch12/13 disabled: ath11k intersected every country with the board's US regd (firmware already gives 2402-2482); #11c ath11k-s33-0302 gts9_all_channels: country table unclipped + every other supported channel passive (NO_IR). Ch13 home AP visible and joinable (HT40, ~250/190 Mbit/s)
+- [ ] Joining an AP on a passive out-of-country channel (ch14, ch144, upper 6 GHz): firmware scans them, join unverified (no such AP)
+- [x] Radio on -> connected 8.7 s -> ~4.9 s: skip re-applying an unchanged regd (#11d ath11k-s33-0303; wpa_supplicant 6 GHz "crossed domain" rescan)
+- [ ] tailscaled restarts systemd-resolved on every Wi-Fi link change; hits the start limit after radio-toggle storms
+
 ## Still needs the user
 - Listen for the camera click across a few cold boots

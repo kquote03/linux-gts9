@@ -256,12 +256,14 @@ apply_unless 'ath11k_core_fw_stall_recover' \
 # authorship kept, 0010 is a context-only backport) and, separately,
 # ath11k fixes still pending on linux-wireless (ath11k-s33-01NN, see each
 # file's X-GTS9-Note), plus a local auth/assoc TX-status log
-# (ath11k-s33-02NN, diagnostic only). Default off; GTS9_WIFI_S33=1 applies
-# 00NN and 02NN, GTS9_WIFI_S33_PENDING=1 additionally applies 01NN.
+# (ath11k-s33-02NN, diagnostic only) and local behaviour fixes
+# (ath11k-s33-03NN: a user-set country stays authoritative over the
+# firmware's 11d). Default off; GTS9_WIFI_S33=1 applies 00NN, 02NN and 03NN,
+# GTS9_WIFI_S33_PENDING=1 additionally applies 01NN.
 # Idempotent (a patch that reverse-applies cleanly is already in). Turning
 # the flag off again does not un-apply: use a clean kernel/linux checkout.
 if [ "${GTS9_WIFI_S33:-0}" = 1 ]; then
-	s33_glob='ath11k-s33-0[02]*.patch'
+	s33_glob='ath11k-s33-0[023]*.patch'
 	if [ "${GTS9_WIFI_S33_PENDING:-0}" = 1 ]; then
 		s33_glob='ath11k-s33-0*.patch'
 	fi
@@ -285,7 +287,7 @@ fi
 # environment KCFLAGS, which carries shell.nix's -resource-dir.
 profile=${KERNEL_PROFILE:-baseline}
 case $profile in
-	opt10|opt11) KCFLAGS="${KCFLAGS:+$KCFLAGS }-mtune=cortex-a715" ;;
+	opt10|opt11|opt11b) KCFLAGS="${KCFLAGS:+$KCFLAGS }-mtune=cortex-a715" ;;
 esac
 make_args=(ARCH=arm64 LLVM=1 HOSTCC=cc HOSTCXX=c++ "KCFLAGS=${KCFLAGS:-}" O="$outdir")
 

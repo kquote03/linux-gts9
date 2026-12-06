@@ -6864,3 +6864,97 @@ missing `.rc` file as an ssh failure and aborted `soak` after 10 min.
 Wi-Fi debug off. Profile autoconnect is as before (home yes, home-2g no). The debug captures
 `/var/tmp/gts9-wifi-debug/capture-20261206-*.log` (root-only, unredacted) are kept on the
 tablet for the fix agents.
+
+## Session 33 addendum — 2026-12-06 — Kernel #11b/#11c/#11d: country from the timezone, every channel, single scan (flashed)
+
+**Deployed.** #11b = opt11b profile (`CONFIG_ATH_REG_DYNAMIC_USER_REG_HINTS=y`) + patch
+`ath11k-s33-0301` (a user country stays authoritative over the firmware's 11d; the patch file's
+`--- a/` header lines were broken (`\1 \2`) and are fixed) + `gts9-wifi-country` (udev rule +
+`gts9-wifi-country.path`, enabled). Modules `7.2.0-x716-opt-11b-dirty` installed with
+`tar -C /usr` + depmod (1908 files). #11c and #11d are rebuilds of the same tree and
+release (ath11k is built in, modules unchanged) with `ath11k-s33-0302` and then `-0303` added
+(`GTS9_WIFI_S33=1`, `BUILD_OUT=out/kernel-opt11b KERNEL_PROFILE=opt11b`); `boot.img` was
+repacked from `#11b`'s recipe (Image.gz + the same board.dtb, header v4, empty cmdline, AVB
+footer) into `out/kernel-opt11c/flash/` and `out/kernel-opt11d/flash/`. Each flash was boot
+only: TWRP, 2 min wait, backup, `flash-boot-set.sh`, readback OK.
+
+| flashed | boot.img sha256 | backup taken before it (its boot.img) |
+|---|---|---|
+| #11b | 8a1d8083… | `backups/boot-set-20261206-twrp-pre-kernel11b/` (a39754c0… = #10) |
+| #11c | 643c1480… | `…-pre-kernel11c/` (8a1d8083… = #11b) |
+| #11d (running, `uname -v` #4) | eb0b0c3d… | `…-pre-kernel11d/` (643c1480… = #11c) |
+
+Rollback: `out/kernel-opt10/flash/boot.img` (#10 modules still installed); vendor_boot
+stays #10d.
+
+**Country.** phy0 is AE from the first regulatory event at boot (`country AE set by user, 11d
+scan off` + `gts9-wifi-country: country AE from timezone`), no US phase, still AE after 7
+rtcwake cycles and 30 radio off/on cycles; zero `11d: firmware switched` lines.
+
+**Ch12/13 root cause: ath11k, not the firmware or regdb.** With `debug_mask=0x202` the
+firmware's WMI `cc_ext` event for AE, GB, DE, JP and SA all carry 2.4 GHz `2402 - 2482 @ 40`,
+but `iw reg get` showed `2402 - 2472` for every one of them.
+`ath11k_reg_handle_chan_list()` intersects every regdomain after the first with the boot-time
+one (`ab->default_regd`, the board file's US), and US ends at 2472. The firmware/regdb side is
+already the device's own: the rootfs `hw2.1/regdb.bin` and `amss.bin` are byte-identical to
+the stock files in `vendor-firmware-dump/firmware/qca6490/`. So there was nothing to change
+in /lib/firmware. The same intersection also capped AE's 5490-5710 power at 24 dBm instead of
+the firmware's 30 dBm. This explains the baseline's "home-2g SSID not broadcast": the home AP's
+2.4 GHz radio is on channel 13.
+
+**Fix (user decision: "allow all channels").** Patch `ath11k-s33-0302` adds
+`ath11k.gts9_all_channels` (default on; `=0` on the cmdline gives upstream behaviour). It
+(1) skips the intersection, so the firmware's own table for the current country is used as is,
+and (2) appends NO_IR rules for 2402-2494 / 5150-5895 / 5925-7125 MHz (20 dBm) after the
+country's rules. cfg80211 uses the first rule that fits, so in-country channels keep their
+flags, DFS included. Everything else is passive: it goes to the firmware's scan channel list
+as passive, a station can join there, and AP, P2P GO and IBSS can't start there. The tablet's
+own hotspot is therefore limited to the country's rules, with DFS/CAC where the country
+requires it. We did not pick a false country.
+
+| band (AE) | #10/#11b | #11d |
+|---|---|---|
+| 2.4 GHz | 1-11 on; 12, 13, 14 disabled | 1-13 on; 14 passive (no-IR) |
+| 5 GHz | 36-48, 149-173 on; 52-64, 100-140 DFS; 144, 177 disabled | same, + 144 and 177 passive |
+| 6 GHz | 1-93 on; 97-233 disabled | 1-93 on; 97-233 passive |
+
+The ath11k channel list has no 5 GHz ch32/68/96/169+ outside these, so it has nothing more to
+enable. After a scan, `iw survey dump` shows that the firmware dwelt on every new channel:
+2484 (150 ms passive), 5720, 5885, and 6 GHz PSC channels up to 7095. That means it doesn't
+filter them out. Joining an AP on a channel outside the AE table (ch14, ch144, upper 6 GHz) is
+**unverified**, because there is no such AP here; the firmware may still refuse to transmit
+there.
+
+**Double scan on radio on (patch `ath11k-s33-0303`).** On every vdev create, the firmware
+repeats its regulatory event with identical rules. ath11k re-applied it, and that regd work
+queues on the ordered `ab->workqueue` behind the channel-list work, which waits for the
+running scan. So cfg80211's REG_CHANGE reached wpa_supplicant 2.11 just as the first scan
+ended. wpa_supplicant never initialises `is_6ghz_enabled`, so it logged `6 GHz was enabled`,
+set `crossed_6ghz_dom` and scanned all over again. The fix: when the regd to apply equals
+`wiphy->regd`, only re-send the firmware scan channel list. Radio off/on -> connected went from
+8.6-8.9 s (#11c, 10x) to 4.7-5.1 s (#11d, 10/10).
+
+**Tests on #11d** (`out/wifi-20261206/k11c/`, untracked, redacted; home-2g = ch13 HT40 2x2):
+
+| test | result |
+|---|---|
+| home-2g connect / reconnect x10 | 10/10, p50 0.80 s, max 0.97 s (first run after the storm: 8/10 at 4.5 s waiting for NM's periodic scan to finish; not reproduced in 14 later connects) |
+| home-2g throughput (LAN, host also on Wi-Fi) | down 254/262, up 189/188 Mbit/s (P1/P4) at 300 Mbit/s link |
+| home-2g ping | gateway avg 3.9 ms, p95 8.2, 0% loss |
+| home-2g suspend x3 | 3/3, gateway ping p50 4.7 s after resume, AE kept |
+| home radio_storm x10 | 10/10, 4.7-5.1 s (#11c 8.6-8.9 s, baseline 8.6 s) |
+| band switch home <-> home-2g x10 | 20/20, 0.87-1.14 s, always 5180 / 2472 MHz |
+| ath11k warnings/errors/restarts | 0 |
+
+**Regression (#11d).** kwin and panel are connected. Touch (fts1ba90a) and S Pen inputs are
+present. The BT controller is powered. The speaker sink is present. `cam -l` lists the back
+and front cameras. The battery is Charging (sm5714). The clock is NTP-synced. Suspend: 7x
+rtcwake OK. The only failed unit before the tests was `gts9wifi-wait-sensor-proxy` (known),
+plus `iio-sensor-proxy` (failed on #11b too). **Side finding:** tailscaled restarts
+`systemd-resolved` on every Wi-Fi link change. After the storm tests, resolved hit its start
+limit (63 restarts in this boot, 76 in the #11c boot). DNS kept working through tailscale's
+resolv.conf. Fixed live with `reset-failed` + start. This is not kernel-related, but a real
+radio-toggle-heavy day could hit it.
+
+**State left:** #11d running; connected to home (5 GHz); input_disable=0; Wi-Fi debug off;
+debug_mask 0.

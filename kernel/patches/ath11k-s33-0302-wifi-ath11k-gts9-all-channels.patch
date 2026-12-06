@@ -1,0 +1,105 @@
+From: GTS9 port (local, not upstream) <noreply@localhost>
+Subject: [PATCH] wifi: ath11k: gts9_all_channels: unclipped country table + passive rest
+
+Session 33 (docs/porting-log.md, channels addendum). With a country set
+(user hint or 11d), ath11k intersected the firmware's new regdomain with
+the boot-time one (board-file country US). The firmware itself returns
+2402-2482 MHz for AE/GB/DE/JP (WMI cc_ext event, debug_mask 0x202), but the
+intersection clipped every country to US's 2402-2472, so ch12/13 stayed
+disabled and APs on them were invisible.
+
+ath11k.gts9_all_channels (default on, built-in: set =0 on the kernel
+command line for upstream behaviour):
+- no intersection with the boot-time regdomain: the firmware's table for
+  the current country is used as is;
+- every other range the radio supports (2402-2494, 5150-5895, 5925-7125
+  MHz) is appended as NO_IR rules after the country's rules. cfg80211 uses
+  the first rule that fits a channel, so in-country channels keep their
+  flags (DFS/CAC for the tablet's own AP); the rest are passive: listened
+  on during scans (WMI scan channel list "passive"), joinable as a station,
+  never used to start an AP/P2P GO/IBSS.
+
+Applied with GTS9_WIFI_S33=1 (ath11k-s33-03NN: local behaviour fixes).
+
+---
+--- a/drivers/net/wireless/ath/ath11k/reg.c
++++ b/drivers/net/wireless/ath/ath11k/reg.c
+@@ -19,6 +19,38 @@
+ #define ETSI_WEATHER_RADAR_BAND_HIGH		5650
+ #define ETSI_WEATHER_RADAR_BAND_CAC_TIMEOUT	600000
+ 
++/* X716 (local, not upstream): "all channels" mode, on by default.
++ *
++ * (1) Every regdomain the firmware reports used to be intersected with the
++ *     boot-time one (the board file's country, US), so a user/11d country
++ *     never got more than US allows: AE/GB/DE/JP all ended at 2472 MHz
++ *     (ch12/13 disabled) although the firmware's own table gives
++ *     2402-2482. The firmware's per-country table is used as is instead.
++ * (2) The rest of what the radio can tune (2.4 GHz ch1-14, 5150-5895 MHz,
++ *     5925-7125 MHz) is appended as NO_IR rules after the country's
++ *     rules. cfg80211 takes the first rule that fits a channel, so the
++ *     country's channels keep their own flags (DFS etc.); every other
++ *     channel is passive: scanned by listening only (WMI scan channel
++ *     list "passive"), joinable as a station once an AP is heard, and
++ *     never used to start an AP/hotspot/IBSS (NO_IR forbids initiating
++ *     radiation), so the tablet's own AP stays inside the country's rules
++ *     with DFS/CAC where the country requires it.
++ * ath11k.gts9_all_channels=0 on the kernel command line restores upstream
++ * behaviour. docs/porting-log.md, Session 33 addendum (channels).
++ */
++static bool ath11k_gts9_all_channels = true;
++module_param_named(gts9_all_channels, ath11k_gts9_all_channels, bool, 0444);
++MODULE_PARM_DESC(gts9_all_channels,
++		 "Use the firmware's country table unclipped and add every other supported channel as passive (NO_IR)");
++
++static const struct {
++	u16 start_freq, end_freq, max_bw, power;
++} ath11k_gts9_hw_ranges[] = {
++	{ 2402, 2494, 40, 20 },		/* 2.4 GHz ch1-14 */
++	{ 5150, 5895, 80, 20 },		/* 5 GHz ch32-177 */
++	{ 5925, 7125, 160, 20 },	/* 6 GHz ch1-233 */
++};
++
+ static const struct ieee80211_regdomain ath11k_world_regd = {
+ 	.n_reg_rules = 3,
+ 	.alpha2 =  "00",
+@@ -691,6 +723,9 @@
+ 	if (reg_info->dfs_region == ATH11K_DFS_REG_ETSI)
+ 		num_rules += 2;
+ 
++	if (ath11k_gts9_all_channels)
++		num_rules += ARRAY_SIZE(ath11k_gts9_hw_ranges);
++
+ 	tmp_regd =  kzalloc(sizeof(*tmp_regd) +
+ 			(num_rules * sizeof(struct ieee80211_reg_rule)),
+ 			GFP_ATOMIC);
+@@ -781,6 +816,19 @@
+ 		}
+ 	}
+ 
++	/* X716: everything else the radio supports, passive only; after the
++	 * country's rules so those win where they apply.
++	 */
++	if (ath11k_gts9_all_channels) {
++		for (k = 0; k < ARRAY_SIZE(ath11k_gts9_hw_ranges); k++, i++)
++			ath11k_reg_update_rule(tmp_regd->reg_rules + i,
++					       ath11k_gts9_hw_ranges[k].start_freq,
++					       ath11k_gts9_hw_ranges[k].end_freq,
++					       ath11k_gts9_hw_ranges[k].max_bw,
++					       0, ath11k_gts9_hw_ranges[k].power,
++					       0, NL80211_RRF_NO_IR);
++	}
++
+ 	tmp_regd->n_reg_rules = i;
+ 
+ 	if (intersect) {
+@@ -946,7 +994,8 @@
+ 	if (ab->default_regd[pdev_idx] &&
+ 	    !ath11k_reg_is_world_alpha((char *)
+ 		ab->default_regd[pdev_idx]->alpha2) &&
+-	    !ath11k_reg_is_world_alpha((char *)reg_info->alpha2))
++	    !ath11k_reg_is_world_alpha((char *)reg_info->alpha2) &&
++	    !ath11k_gts9_all_channels)
+ 		intersect = true;
+ 
+ 	ar = ab->pdevs[pdev_idx].ar;
