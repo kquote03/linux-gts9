@@ -1,8 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Log a one-line Wi-Fi state summary (regdomain, power save, link band,
-# per-band scan-cache counts; no SSIDs/BSSIDs) on Wi-Fi up/down and
-# connectivity changes: journalctl -t gts9-wifi-state
+# Log a one-line Wi-Fi state summary (regdomain, power save, link band and
+# channel, tx power, security of the current BSS and of the NM profile,
+# per-band scan-cache counts; no SSIDs/BSSIDs: APs appear as salted hashes)
+# on Wi-Fi up/down and connectivity changes: journalctl -t gts9-wifi-state
+# Failed connects and disconnects are logged by gts9-wifi-eventlog.service
+# (journalctl -t gts9-wifi-event).
 case ${2:-} in
 up|down|connectivity-change) ;;
 *) exit 0 ;;
@@ -10,6 +13,14 @@ esac
 iface=${1:-}
 [ -n "$iface" ] || iface=wlp1s0
 [ -d "/sys/class/net/$iface/phy80211" ] || exit 0
+# Security the profile asks for (key-mgmt/pmf: 0 default, 1 disable,
+# 2 optional, 3 required); empty for "connectivity-change".
+if [ -n "${CONNECTION_UUID:-}" ]; then
+	GTS9_PROFILE_SEC=$(nmcli -g 802-11-wireless-security.key-mgmt,802-11-wireless-security.pmf \
+		connection show uuid "$CONNECTION_UUID" 2>/dev/null | tr '\n' '/' | sed 's#/$##')
+	[ -n "$GTS9_PROFILE_SEC" ] || GTS9_PROFILE_SEC=open
+	export GTS9_PROFILE_SEC
+fi
 /usr/libexec/gts9-wifi-state "$iface" "$2${CONNECTIVITY_STATE:+ $CONNECTIVITY_STATE}" |
 	logger -t gts9-wifi-state
 exit 0

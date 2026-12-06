@@ -906,7 +906,7 @@ for unit in \
 	gts9wifi-panel-coldboot-recover \
 	gts9wifi-grow-rootfs \
 	gts9wifi-usb-net gts9wifi-wifi-recover gts9wifi-sensor-registry-perms \
-	gts9wifi-x11-dir-fix.timer gts9wifi-audio-init gts9-gpu-hang-watchdog \
+	gts9wifi-x11-dir-fix.timer gts9wifi-audio-init gts9-gpu-hang-watchdog gts9-wifi-eventlog \
 	mnt-vendor-persist.mount vendor-dsp.mount vendor-firmware_mnt.mount
 do
 	run_in_chroot systemctl enable "$unit" >/dev/null 2>&1 \

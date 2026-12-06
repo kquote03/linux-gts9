@@ -1,0 +1,44 @@
+From: GTS9 port (local, not upstream) <noreply@localhost>
+Subject: [PATCH] wifi: ath11k: log the firmware status of a failed auth/assoc TX
+
+Session 33 (docs/porting-log.md, Session 32 Wi-Fi addendum): several APs
+saw three authentication attempts fail inside ~12 ms. mac80211 retries an
+auth frame immediately when its TX status is "not acked", so a burst that
+fast means the firmware completed the frames as failed right away. The
+WMI mgmt TX completion status (1 = discarded by the firmware, 2 = inspect,
+3 = sent but not acked) is only visible with ath11k debug_mask WMI, which
+floods the journal (Session 31). Log it, rate limited and without any MAC
+address, for auth/assoc/reassoc/deauth frames only. Diagnostic only; no
+behaviour change.
+
+---
+diff --git a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath11k/wmi.c
+index fa147b3..41a0ace 100644
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -6043,6 +6043,25 @@ static int wmi_process_mgmt_tx_comp(struct ath11k *ar,
+ 			info->status.ack_signal = tx_compl_param->ack_rssi;
+ 	}
+ 
++	/* X716 Session 33 diagnostic: an auth/assoc frame the firmware did
++	 * not get acked. mac80211 retries a NACKed auth at once, so three
++	 * tries can fail within a few ms; the firmware's completion status
++	 * tells "discarded before air" (1) from "sent, no ACK" (3). No
++	 * addresses are logged.
++	 */
++	if (tx_compl_param->status && msdu->len >= 2) {
++		__le16 fc = ((struct ieee80211_hdr *)msdu->data)->frame_control;
++
++		if (ieee80211_is_auth(fc) || ieee80211_is_assoc_req(fc) ||
++		    ieee80211_is_reassoc_req(fc) || ieee80211_is_deauth(fc))
++			dev_info_ratelimited(ar->ab->dev,
++					     "mgmt tx stype 0x%x not acked: fw status %u (1=discard 2=inspect 3=no-ack) pdev %u pending %d\n",
++					     le16_to_cpu(fc) & IEEE80211_FCTL_STYPE,
++					     tx_compl_param->status,
++					     tx_compl_param->pdev_id,
++					     atomic_read(&ar->num_pending_mgmt_tx));
++	}
++
+ 	ieee80211_tx_status_irqsafe(ar->hw, msdu);
+ 
+ 	num_mgmt = atomic_dec_if_positive(&ar->num_pending_mgmt_tx);

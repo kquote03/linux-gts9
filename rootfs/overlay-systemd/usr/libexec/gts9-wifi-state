@@ -1,30 +1,306 @@
-#!/bin/sh
+#!/bin/bash
 # SPDX-License-Identifier: MIT
 #
-# One-line Wi-Fi state summary for the journal (no SSIDs, BSSIDs or
-# addresses): phy/global regdomain, power save, link band/signal, and how
-# many BSSes the kernel's scan cache holds per band.  Reads the cache only
-# ("scan dump"), so it never triggers a scan.
+# Wi-Fi state and failure telemetry for the journal.  Never prints SSIDs,
+# BSSIDs or MAC addresses: an AP is named by a short salted hash (ap=1a2b3c4d,
+# net=... for an SSID), stable across boots, so repeated failures on the same
+# AP can be linked without identifying it.  The salt is root-only
+# (/var/lib/gts9-wifi-state/salt) and never leaves the device.
+#
 #   gts9-wifi-state [IFACE] [TAG]
-# Called by the NetworkManager dispatcher (60-gts9-wifi-state) on every
-# Wi-Fi up/down and connectivity change, so the next "networks
-# disappeared" report has per-band numbers (Session 32 had none).
+#       One-line summary, called by the NetworkManager dispatcher
+#       (60-gts9-wifi-state) on every Wi-Fi up/down/connectivity change:
+#       journalctl -t gts9-wifi-state.  Regdomain, power save, link
+#       band/signal/channel/tx power, security of the current BSS and how many
+#       BSSes the kernel's scan cache holds per band ("scan dump": never
+#       triggers a scan).
+#   gts9-wifi-state --bss IFACE BSSID
+#       Security type (Open/WEP/OWE/WPA-PSK/WPA2-PSK/WPA3-SAE/
+#       WPA2/WPA3-transition/EAP, from the RSN/WPA IEs), PMF (required/
+#       capable/none), AKM suites, signal, band/channel and country IE of one
+#       BSS from the scan cache.
+#   gts9-wifi-state --watch [IFACE]
+#       Journal watcher (gts9-wifi-eventlog.service, journalctl -t
+#       gts9-wifi-event): one line per failed or aborted connect (auth/assoc
+#       status codes, auth timeouts with the number of auth frames sent and
+#       how fast they failed), every disconnect (reason code, locally
+#       generated or not, the stage it happened in), beacon loss, SAE/PMF
+#       messages, regdomain changes, TX power limits and ath11k errors, each
+#       with the target BSS's security type, PMF, signal, band/channel, the
+#       tx power, country and power save state.  Every successful connect is
+#       logged too (negotiated AKM, PMF in use, tries, time from first auth).
+#       Raw journal text is never copied; only parsed fields are logged.
 set -u
-iface=${1:-wlp1s0}
-tag=${2:-manual}
-[ -d "/sys/class/net/$iface/phy80211" ] || exit 0
-iw=$(command -v iw) || exit 0
+export LC_ALL=C
+IW=$(command -v iw) || exit 0
+SALT_FILE=${GTS9_WIFI_SALT:-/var/lib/gts9-wifi-state/salt}
 
-phy=$("$iw" reg get 2>/dev/null | sed -n '/^phy#/{n;s/^country \([A-Z0-9]*\).*/\1/p;q}')
-glob=$("$iw" reg get 2>/dev/null | sed -n '/^global/{n;s/^country \([A-Z0-9]*\).*/\1/p;q}')
-ps=$("$iw" dev "$iface" get power_save 2>/dev/null | sed 's/.*: //')
-link=$("$iw" dev "$iface" link 2>/dev/null | awk '
-	/^Not connected/ { print "none"; exit }
-	/freq:/ { f = $2 + 0 }
-	/signal:/ { s = $2 }
-	END { if (f) printf "%s/%sdBm", (f < 3000 ? "2g" : (f < 5925 ? "5g" : "6g")), s }')
-bands=$("$iw" dev "$iface" scan dump 2>/dev/null | awk '
-	/^BSS / { n++ }
-	/^[[:space:]]*freq:/ { f = $2 + 0; if (f < 3000) a++; else if (f < 5925) b++; else c++ }
-	END { printf "bss=%d 2g=%d 5g=%d 6g=%d", n, a, b, c }')
-echo "$tag: reg phy=${phy:-?} global=${glob:-?} ps=${ps:-?} link=${link:-none} $bands"
+# --------------------------------------------------------------- helpers
+_salt_done=0 _salt=
+salt_load() {
+	[ "$_salt_done" = 1 ] && return
+	_salt_done=1
+	_salt=$(cat "$SALT_FILE" 2>/dev/null) || _salt=
+	if [ -z "$_salt" ] && [ "$(id -u)" = 0 ]; then
+		mkdir -p "${SALT_FILE%/*}" 2>/dev/null && chmod 0700 "${SALT_FILE%/*}"
+		_salt=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+		(umask 077 && printf '%s\n' "$_salt" >"$SALT_FILE") 2>/dev/null || _salt=
+	fi
+}
+# Short salted hash of a BSSID/SSID ("?" without the salt, i.e. not root).
+hsh() {
+	salt_load
+	if [ -z "$_salt" ] || [ -z "${1:-}" ]; then echo "?"; return; fi
+	printf '%s|%s' "$_salt" "${1,,}" | sha256sum | cut -c1-8
+}
+# Strip MAC addresses, SSIDs and quoted names from free text.
+red() {
+	sed -E -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/<mac>/g' \
+		-e "s/(SSID|ssid)=('[^']*'|\"[^\"]*\"|[^ ]*)/\1=<ssid>/g" \
+		-e "s/reason '([^']*)'/reason <\1>/g" -e "s/'[^']*'/<name>/g"
+}
+reason_name() { # IEEE 802.11 reason code
+	case $1 in
+	1) echo UNSPECIFIED ;; 2) echo PREV_AUTH_NOT_VALID ;; 3) echo DEAUTH_LEAVING ;;
+	4) echo INACTIVITY ;; 5) echo AP_BUSY ;; 6) echo CLASS2_FROM_NONAUTH ;;
+	7) echo CLASS3_FROM_NONASSOC ;; 8) echo STA_HAS_LEFT ;; 9) echo ASSOC_WITHOUT_AUTH ;;
+	14) echo MIC_FAILURE ;; 15) echo 4WAY_TIMEOUT ;; 16) echo GROUP_KEY_TIMEOUT ;;
+	17) echo IE_IN_4WAY_DIFFERS ;; 23) echo 8021X_AUTH_FAILED ;; 34) echo LOW_ACK ;;
+	*) echo "?" ;;
+	esac
+}
+status_name() { # IEEE 802.11 status code
+	case $1 in
+	0) echo SUCCESS ;; 1) echo UNSPECIFIED ;; 10) echo CAPS_UNSUPPORTED ;;
+	12) echo DENIED_OTHER ;; 13) echo AUTH_ALG_UNSUPPORTED ;; 15) echo CHALLENGE_FAIL ;;
+	16) echo AUTH_TIMEOUT ;; 17) echo AP_FULL ;; 18) echo RATES ;;
+	30) echo REJECTED_TEMPORARILY ;; 31) echo PMF_POLICY_VIOLATION ;;
+	40) echo INVALID_IE ;; 41) echo INVALID_GROUP_CIPHER ;; 42) echo INVALID_PAIRWISE_CIPHER ;;
+	43) echo INVALID_AKMP ;; 46) echo INVALID_RSN_CAPAB ;; 47) echo CIPHER_POLICY ;;
+	53) echo INVALID_PMKID ;; 76) echo SAE_ANTI_CLOGGING ;; 77) echo SAE_GROUP_UNSUPPORTED ;;
+	123) echo SAE_UNKNOWN_PASSWORD_ID ;; 126) echo SAE_H2E ;; 127) echo SAE_PK ;;
+	*) echo "?" ;;
+	esac
+}
+phy_country() { "$IW" reg get 2>/dev/null | sed -n '/^phy#/{n;s/^country \([A-Z0-9]*\).*/\1/p;q}'; }
+glob_country() { "$IW" reg get 2>/dev/null | sed -n '/^global/{n;s/^country \([A-Z0-9]*\).*/\1/p;q}'; }
+ps_state() { "$IW" dev "$1" get power_save 2>/dev/null | sed 's/.*: //'; }
+txpower() { "$IW" dev "$1" info 2>/dev/null | awk '/txpower/ { print $2; exit }'; }
+assoc_bssid() { "$IW" dev "$1" link 2>/dev/null | awk '/^Connected to/ { print $3; exit }'; }
+mfp_in_use() { "$IW" dev "$1" station dump 2>/dev/null | awk '/MFP:/ { print $2; exit }'; }
+akm_in_use() { # wpa_supplicant's CurrentAuthMode over D-Bus (root)
+	local p
+	p=$(busctl call fi.w1.wpa_supplicant1 /fi/w1/wpa_supplicant1 \
+		fi.w1.wpa_supplicant1 GetInterface s "$1" 2>/dev/null | awk '{ gsub(/"/, "", $2); print $2 }')
+	[ -n "$p" ] || return 0
+	busctl get-property fi.w1.wpa_supplicant1 "$p" fi.w1.wpa_supplicant1.Interface \
+		CurrentAuthMode 2>/dev/null | awk '{ gsub(/"/, "", $2); print $2 }'
+}
+
+# Security of one BSS from the scan cache -> "ap=H sec=... pmf=... akm=...
+# sig=... freq=... band=... ch=... country_ie=..."
+bss_info() {
+	local iface=$1 b=${2,,}
+	"$IW" dev "$iface" scan dump 2>/dev/null | awk -v B="$b" -v H="$(hsh "$b")" '
+	function chan(f) {
+		if (f == 2484) return 14
+		if (f < 3000) return int((f - 2407) / 5)
+		if (f < 5925) return int((f - 5000) / 5)
+		return int((f - 5950) / 5)
+	}
+	/^BSS / { if (inb) exit; inb = (tolower(substr($2, 1, 17)) == B); if (inb) found = 1; next }
+	!inb { next }
+	/^\t[A-Za-z]/ { sec = "" }
+	/^\tRSN:/ { sec = "rsn"; rsn = 1 }
+	/^\tWPA:/ { sec = "wpa"; wpa = 1 }
+	/^\tfreq:/ { f = $2 + 0 }
+	/^\tsignal:/ { s = $2 + 0 }
+	/^\tcapability:/ { priv = ($0 ~ /Privacy/) }
+	/^\tCountry:/ { c = $2 }
+	/Authentication suites:/ {
+		x = $0; sub(/.*Authentication suites: */, "", x)
+		if (sec == "rsn") ra = ra " " x; else if (sec == "wpa") wa = wa " " x
+	}
+	/\* Capabilities:/ && sec == "rsn" {
+		if (/MFP-required/) pmf = "required"; else if (/MFP-capable/) pmf = "capable"
+	}
+	END {
+		if (!found) { printf "ap=%s sec=unknown(not-in-scan-cache)\n", H; exit }
+		a = ra
+		sae = (a ~ /SAE/ || a ~ /00-0f-ac:(8|9|24|25)( |$)/)
+		psk = (a ~ /(^| |\/)PSK/ || a ~ /00-0f-ac:(2|4|6)( |$)/)
+		owe = (a ~ /OWE/ || a ~ /00-0f-ac:18( |$)/)
+		eap = (a ~ /802\.1X/ || a ~ /00-0f-ac:(1|3|5|11|12|13)( |$)/)
+		if (rsn) {
+			if (sae && psk) t = "WPA2/WPA3-transition"
+			else if (sae) t = "WPA3-SAE"
+			else if (owe) t = "OWE"
+			else if (psk) t = (wpa ? "WPA/WPA2-PSK" : "WPA2-PSK")
+			else if (eap) t = "EAP"
+			else t = "RSN-other"
+		} else if (wpa) t = "WPA-PSK"
+		else t = (priv ? "WEP" : "Open")
+		if (pmf == "") pmf = "none"
+		akm = (ra != "" ? ra : wa); gsub(/^ +| +$/, "", akm); gsub(/ +/, "+", akm)
+		band = (f < 3000 ? "2g" : (f < 5925 ? "5g" : "6g"))
+		printf "ap=%s sec=%s pmf=%s akm=%s sig=%d freq=%d band=%s ch=%d country_ie=%s\n",
+			H, t, pmf, (akm == "" ? "-" : akm), s, f, band, chan(f), (c == "" ? "-" : c)
+	}'
+}
+
+# ----------------------------------------------------------- summary mode
+summary() {
+	local iface=$1 tag=$2 phy glob ps link bands chw txp b sec=""
+	phy=$(phy_country); glob=$(glob_country); ps=$(ps_state "$iface")
+	link=$("$IW" dev "$iface" link 2>/dev/null | awk '
+		/^Not connected/ { print "none"; exit }
+		/freq:/ { f = $2 + 0 }
+		/signal:/ { s = $2 }
+		END { if (f) printf "%s/%sdBm", (f < 3000 ? "2g" : (f < 5925 ? "5g" : "6g")), s }')
+	bands=$("$IW" dev "$iface" scan dump 2>/dev/null | awk '
+		/^BSS / { n++ }
+		/^[[:space:]]*freq:/ { f = $2 + 0; if (f < 3000) a++; else if (f < 5925) b++; else c++ }
+		END { printf "bss=%d 2g=%d 5g=%d 6g=%d", n, a, b, c }')
+	chw=$("$IW" dev "$iface" info 2>/dev/null | awk '/channel/ { printf "%s/%sMHz", $2, $6; exit }')
+	txp=$(txpower "$iface")
+	b=$(assoc_bssid "$iface")
+	if [ -n "$b" ]; then
+		sec=$(bss_info "$iface" "$b" | awk '{ print $1, $2, $3 }')
+	fi
+	echo "$tag: reg phy=${phy:-?} global=${glob:-?} ps=${ps:-?} link=${link:-none} $bands" \
+		"ch=${chw:-?} txpower=${txp:-?}${sec:+ $sec}${GTS9_PROFILE_SEC:+ profile=$GTS9_PROFILE_SEC}"
+}
+
+# ------------------------------------------------------------- watch mode
+watch_events() {
+	local iface=$1
+	local line ts rest ident msg m b n st r loc tmp
+	local pend='' pend_f='' tries=0 t_first='' stage=idle cur='' ktries=0 kfirst='' kspan=''
+	local reg_last='' nf_last=0 ath_min=0 ath_n=0
+	ms() { awk -v a="$1" -v b="$2" 'BEGIN { if (a == "" || b == "") print "?"; else printf "%d", (b - a) * 1000 }'; }
+	ctx() { # [bssid] [freq]
+		local out
+		if [ -n "${1:-}" ]; then out=$(bss_info "$iface" "$1"); else out="ap=?"; fi
+		echo "$out${2:+ try_freq=$2} txpower=$(txpower "$iface") country=$(phy_country) ps=$(ps_state "$iface")"
+	}
+	mac_after() { # text marker -> first MAC after marker
+		local t=${1#*"$2"}
+		[[ $t =~ ([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2} ]] && echo "${BASH_REMATCH[0]}"
+	}
+	field() { [[ $1 =~ (^|[ ])$2=([^ ]*) ]] && echo "${BASH_REMATCH[2]}"; }
+	reset_try() { pend='' pend_f='' tries=0 t_first='' ktries=0 kfirst='' kspan=''; }
+
+	echo "watching $iface (wpa_supplicant, NetworkManager, kernel)"
+	journalctl -f -n 0 -q -o short-unix \
+		SYSLOG_IDENTIFIER=wpa_supplicant SYSLOG_IDENTIFIER=NetworkManager + _TRANSPORT=kernel |
+	while IFS= read -r line; do
+		ts=${line%% *}; rest=${line#* }; rest=${rest#* }
+		ident=${rest%%:*}; msg=${rest#*: }
+		case $ident in
+		wpa_supplicant*)
+			[[ $msg == "$iface: "* ]] || continue
+			m=${msg#"$iface: "}
+			case $m in
+			"SME: Trying to authenticate with "*)
+				b=$(mac_after "$m" "with ")
+				[ "$b" = "$pend" ] || reset_try
+				pend=$b; [[ $m =~ freq=([0-9]+) ]] && pend_f=${BASH_REMATCH[1]}
+				tries=$((tries + 1)); [ -n "$t_first" ] || t_first=$ts; stage=auth ;;
+			"Trying to associate with "*) stage=assoc ;;
+			"Associated with "*) stage=4way ;;
+			CTRL-EVENT-CONNECTED*)
+				b=$(mac_after "$m" "Connection to "); cur=$b
+				echo "connected $(ctx "$b") akm=$(akm_in_use "$iface") mfp=$(mfp_in_use "$iface") tries=$tries ms_from_first_auth=$(ms "$t_first" "$ts")"
+				reset_try; stage=connected ;;
+			CTRL-EVENT-ASSOC-REJECT*)
+				st=$(field "$m" status_code)
+				echo "assoc-reject status=$st($(status_name "$st"))$(field "$m" timeout >/dev/null && echo " timeout=1") tries=$tries $(ctx "$(mac_after "$m" "bssid=")" "$pend_f")" ;;
+			CTRL-EVENT-AUTH-REJECT*)
+				st=$(field "$m" status_code)
+				echo "auth-reject status=$st($(status_name "$st")) auth_type=$(field "$m" auth_type) transaction=$(field "$m" auth_transaction) tries=$tries $(ctx "$(mac_after "$m" "AUTH-REJECT ")" "$pend_f")" ;;
+			"Authentication with "*" timed out"*)
+				echo "auth-timeout tries=$tries kernel_auth_frames=$ktries kernel_span_ms=${kspan:-?} $(ctx "$pend" "$pend_f")" ;;
+			CTRL-EVENT-DISCONNECTED*)
+				r=$(field "$m" reason); loc=$(field "$m" locally_generated)
+				b=$(mac_after "$m" "bssid=")
+				echo "disconnect reason=$r($(reason_name "$r")) local=${loc:-0} stage=$stage tries=$tries $(ctx "$b" "$pend_f")"
+				stage=idle ;;
+			CTRL-EVENT-SSID-TEMP-DISABLED*)
+				tmp=${m#*ssid=\"}; tmp=${tmp%%\"*}
+				echo "ssid-temp-disabled net=$(hsh "$tmp") failures=$(field "$m" auth_failures) duration=$(field "$m" duration) reason=$(field "$m" reason)" ;;
+			CTRL-EVENT-BEACON-LOSS*)
+				echo "beacon-loss $(ctx "$cur") $("$IW" dev "$iface" station dump 2>/dev/null | awk -F'\t+' '/beacon loss:/ { bl = $3 } /beacon signal avg:/ { bs = $3 } /tx failed:/ { tf = $3 } END { printf "sta_beacon_loss=%s beacon_sig=%s tx_failed=%s", bl, bs, tf }' | tr -d ' ')" ;;
+			*"4-Way Handshake failed"*)
+				echo "4way-failed $(ctx "$pend" "$pend_f")" ;;
+			CTRL-EVENT-SCAN-FAILED*)
+				echo "scan-failed $(printf '%s' "$m" | red)" ;;
+			CTRL-EVENT-NETWORK-NOT-FOUND*)
+				n=${ts%%.*}
+				if [ $((n - nf_last)) -ge 300 ]; then
+					nf_last=$n
+					echo "network-not-found (max 1/5min) $(summary "$iface" cache | sed 's/^cache: //')"
+				fi ;;
+			CTRL-EVENT-REGDOM-CHANGE*)
+				tmp="$(field "$m" init)/$(field "$m" type)/$(field "$m" alpha2)"
+				if [ "$tmp" != "$reg_last" ]; then echo "regdom ${reg_last:-?} -> $tmp"; reg_last=$tmp; fi ;;
+			*SAE*[Ff]ail*|*SAE*[Rr]eject*|*SAE*[Mm]ismatch*|*H2E*|*PMF*|*MFP*|*[Mm]anagement\ frame\ protection*)
+				echo "sec-msg: $(printf '%s' "$m" | red)" ;;
+			esac ;;
+		NetworkManager*)
+			case $msg in
+			*"device ($iface): state change: "*" -> failed (reason '"*)
+				tmp=${msg#*reason \'}; echo "nm-failed reason=${tmp%%\'*} stage=$stage" ;;
+			*"device ($iface): state change: activated -> "*"(reason '"*)
+				tmp=${msg#*reason \'}; echo "nm-deactivated reason=${tmp%%\'*}" ;;
+			esac ;;
+		kernel*)
+			case $msg in
+			"$iface: send auth to "*"(try "*)
+				[[ $msg =~ \(try\ ([0-9]+)/ ]] && ktries=${BASH_REMATCH[1]}
+				[ "$ktries" = 1 ] && kfirst=$ts ;;
+			"$iface: authentication with "*" timed out"*)
+				kspan=$(ms "$kfirst" "$ts") ;;
+			"$iface: association with "*" timed out"*)
+				echo "assoc-timeout $(ctx "$pend" "$pend_f")" ;;
+			"$iface: deauthenticated from "*|"$iface: disassociated from "*|"$iface: deauthenticating from "*)
+				[[ $msg =~ Reason:\ ([0-9]+) ]] && r=${BASH_REMATCH[1]} || r='?'
+				case $msg in
+				*"deauthenticating from"*) tmp=deauth-local ;;
+				*deauthenticated*) tmp=deauth-rx ;;
+				*) tmp=disassoc-rx ;;
+				esac
+				echo "$tmp reason=$r($(reason_name "$r")) stage=$stage" ;;
+			"$iface: Connection to AP "*" lost"*)
+				echo "conn-lost (no beacons/probe response) $(ctx "$cur")" ;;
+			"$iface: Limiting TX power to "*)
+				echo "txpower-limit: $(printf '%s' "${msg#"$iface: "}" | red)" ;;
+			*ath11k*)
+				case $msg in
+				*[Tt]imeout*|*[Ff]ail*|*[Cc]rash*|*[Ee]rror*|*[Rr]estart*|*[Rr]ecover*|*"stopped responding"*|*RDDM*|*[Ww]arn*)
+					n=${ts%%.*}
+					if [ $((n / 60)) != "$ath_min" ]; then ath_min=$((n / 60)); ath_n=0; fi
+					ath_n=$((ath_n + 1))
+					[ "$ath_n" -le 20 ] && echo "ath11k: $(printf '%s' "${msg#*: }" | red)"
+					[ "$ath_n" = 20 ] && echo "ath11k: (rate limit: further lines this minute dropped)" ;;
+				esac ;;
+			"PM: suspend entry"*|"PM: suspend exit"*)
+				echo "pm: $msg" ;;
+			esac ;;
+		esac
+	done
+}
+
+case ${1:-} in
+--bss)
+	[ $# -ge 3 ] || { echo "usage: ${0##*/} --bss IFACE BSSID" >&2; exit 2; }
+	bss_info "$2" "$3" ;;
+--watch)
+	iface=${2:-wlp1s0}
+	watch_events "$iface" ;;
+-h|--help)
+	sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+*)
+	iface=${1:-wlp1s0}
+	[ -d "/sys/class/net/$iface/phy80211" ] || exit 0
+	summary "$iface" "${2:-manual}" ;;
+esac
