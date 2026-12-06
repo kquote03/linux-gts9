@@ -251,6 +251,30 @@ apply_unless 'qcom_pcie_clear_slot_hpc' \
 apply_unless 'ath11k_core_fw_stall_recover' \
 	drivers/net/wireless/ath/ath11k/core.c ath11k-recover-firmware-wmi-stall.patch
 
+# Session 33 (Wi-Fi validation and hardening, docs/porting-log.md): ath11k /
+# mac80211 fixes merged upstream after v7.2 (ath11k-s33-00NN, upstream
+# authorship kept, 0010 is a context-only backport) and, separately,
+# ath11k fixes still pending on linux-wireless (ath11k-s33-01NN, see each
+# file's X-GTS9-Note), plus a local auth/assoc TX-status log
+# (ath11k-s33-02NN, diagnostic only). Default off; GTS9_WIFI_S33=1 applies
+# 00NN and 02NN, GTS9_WIFI_S33_PENDING=1 additionally applies 01NN.
+# Idempotent (a patch that reverse-applies cleanly is already in). Turning
+# the flag off again does not un-apply: use a clean kernel/linux checkout.
+if [ "${GTS9_WIFI_S33:-0}" = 1 ]; then
+	s33_glob='ath11k-s33-0[02]*.patch'
+	if [ "${GTS9_WIFI_S33_PENDING:-0}" = 1 ]; then
+		s33_glob='ath11k-s33-0*.patch'
+	fi
+	for s33_patch in "$pat"/$s33_glob; do
+		if patch -d "$kdir" -p1 -R -s -f --dry-run \
+			< "$s33_patch" >/dev/null 2>&1; then
+			continue
+		fi
+		echo "== applying $(basename "$s33_patch") =="
+		patch -d "$kdir" -p1 -N < "$s33_patch"
+	done
+fi
+
 # Kbuild's LLVM=1 points HOSTCC/HOSTCXX at bare clang-unwrapped even when an
 # environment-exported override is present -- only a command-line-supplied
 # HOSTCC/HOSTCXX takes effect. Same is true of KCFLAGS (needed for
@@ -261,7 +285,7 @@ apply_unless 'ath11k_core_fw_stall_recover' \
 # environment KCFLAGS, which carries shell.nix's -resource-dir.
 profile=${KERNEL_PROFILE:-baseline}
 case $profile in
-	opt10) KCFLAGS="${KCFLAGS:+$KCFLAGS }-mtune=cortex-a715" ;;
+	opt10|opt11) KCFLAGS="${KCFLAGS:+$KCFLAGS }-mtune=cortex-a715" ;;
 esac
 make_args=(ARCH=arm64 LLVM=1 HOSTCC=cc HOSTCXX=c++ "KCFLAGS=${KCFLAGS:-}" O="$outdir")
 

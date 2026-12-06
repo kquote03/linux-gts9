@@ -1675,9 +1675,7 @@ automatically:**
 - **WiFi — fully working.** `ip link` showed the interface renamed
   `wlan0` → `wlp1s0` by eudev's predictable-naming rules (real, not a
   bug). `iw dev wlp1s0 scan` returned **ten real, distinct SSIDs** from
-  the surrounding environment (`Songo-5GHz`, `Songo-OpenWrt-2.4G`,
-  `H155-383_3D90`, `TEACENTRE`, `eandC159D6-2G`, `AhmadQasim`,
-  `Songo-5GHz-temp`, `Songo-2.4GHz`, `Be Different2`, `Ahmed`) — this is
+  the surrounding environment (names redacted) — this is
   the real "AP seen in a scan" bar this project set for itself, met.
 - **BT — firmware/kernel side fully working, BlueZ integration not yet
   resolved.** `dmesg` shows the same real chip handshake as before,
@@ -4561,7 +4559,7 @@ explicit `PermitRootLogin yes`; the same build-set password works for
 the non-root account). Confirmed: `gts9wifi-grow-rootfs` grew the
 filesystem to the real 235 GB card correctly; `graphical.target` and
 `gdm.service` both reached `active`; WiFi associated to a real AP
-(`wlp1s0`, `Songo-5GHz`, real signal/channel info); Bluetooth
+(`wlp1s0`, real signal/channel info); Bluetooth
 controller up and correctly named "Samsung Galaxy Tab S9 5G"; the
 audio card registered correctly at the kernel level
 (`/proc/asound/cards`: `sm8550 - Samsung-Galaxy-Tab-S9-5G`, real PCM
@@ -6811,3 +6809,58 @@ synced; failed units: only `gts9wifi-wait-sensor-proxy` (known). 3x `rtcwake -m 
 212 / 241 / 213; seqread 1M 303 / 414 / 303; seqwrite 1M 273 / 274 / 246. Encrypted
 reads are back at the ~300 MB/s ICE cap of #9 as expected; low-queue-depth latency
 keeps the #10 gains (TEO/tuned, not ICE).
+
+## Session 33 addendum — 2026-12-06 — Wi-Fi baseline on kernel #10/#10d (no fixes yet)
+
+Driven by `scripts/gts9-wifi-test.sh` from the host, `gts9-wifi-debug on` for the
+connect/storm/band-switch runs; raw results in `out/wifi-20261206/` (untracked, redacted).
+No SSIDs/BSSIDs/MACs here.
+
+**Networks.** Home AP 5 GHz (ch36 VHT80 2x2, WPA2-PSK, no PMF). The `home-2g` profile's SSID
+was not broadcast at all (absent from 12 fresh full scans that always showed the 5 GHz SSID;
+activations fail `ssid-not-found` after ~30 s), so the 2.4 GHz baseline used another saved
+2.4 GHz network at the same place (ch1 HT20 2x2, WPA2/WPA3 transition, SAE + PMF; other
+subnet, so throughput is internet-bound). No BT device was connected.
+
+| | 5 GHz | 2.4 GHz |
+|---|---|---|
+| connect | 21/21, p50 0.82 s, max 0.96 s | 21/21, p50 0.90 s, max 4.77 s (9/20 needed a 2nd scan) |
+| resume -> gateway ping (x5) | 5/5, p50 4.4 s, max 4.5 s | 5/5, p50 4.7 s, max 5.1 s |
+| radio off/on (x20) | 20/20, p50 8.6 s, max 9.3 s | 20/20, p50 8.5 s, max 9.3 s |
+| throughput | LAN down 293 / up 215-253 Mbit/s at 866.7/780 link; internet 178/25 | internet 77.5/26 (uplink cap ~25) at 144.4 link |
+| gateway RTT | avg 3.4 ms, p95 4.2, jitter 0.5, 0% loss | avg 4.9, p95 11.6, jitter 2.8, 0% loss |
+| 30-min soak | 0% loss, 0 beacon loss/disconnects/fw boots | same |
+| idle screen-off PS on/off | 416 / 651 mW (PS saves 235 mW) | 407 / 679 mW (PS saves 272 mW) |
+
+Band switching 5 <-> 2.4 GHz: 40/40, median ~1.1 s, one 16.3 s outlier. Robustness (10 min
+on 5 GHz: fio 4k randrw qd32 + 1M seq on /var/tmp, 2 GiB hog, 5 Hz ping, host iperf3 --bidir
+at 204+68 Mbit/s): 0% ping loss, no kernel messages at all (no ath11k/WMI, hung task, RCU,
+OOM). Firmware-crash test skipped: there is no `/sys/kernel/debug/ath11k` on this build.
+Zero ath11k errors and zero firmware restarts all day.
+
+**The one real failure: auth timeout during the firmware's 11d country switch.** In the
+16.3 s band switch (2.4 GHz, SAE), the AP answered our SAE commit, our confirm frame was sent
+3 times 2 s apart with no answer (`authentication ... timed out`), the next scan trigger then
+blocked 6.1 s inside nl80211, and the firmware reported `regdom US -> AE` (11d) ~15 s after
+the first try. The retry connected at once. This was the only auth timeout and the only
+country change in ~3 h of tests; once the phy is on AE (ath11k re-applies it right after each
+resume's firmware boot), 20/20 more band switches were clean. It looks like the Session 32
+hotel and home failures (unanswered auth next to US->AE switches): a firmware stall of about
+11 s around the 11d update, with no driver-visible error. Lead for the fix phase: avoid or
+pre-empt the in-firmware 11d switch, for example by setting the country before the first
+connect, then A/B it. The evidence is n=1.
+
+**Other findings.** (1) Radio on -> connected takes ~8.7 s: two back-to-back ~3.8 s full scans
+(the first is thrown away when the channel list changes, `6 GHz was enabled`).
+(2) 2.4 GHz connects often miss the AP in the first scan (+3.8 s). (3) Under saturating
+bidirectional traffic, gateway RTT reaches avg 43 ms, max 228 ms (bufferbloat, not loss).
+
+**Tooling fixes** (`scripts/gts9-wifi-test.sh`): over ssh the user has no active logind
+session, so polkit denied every `nmcli connection up` / radio change. nmcli now runs through
+sudo, and the first runs are kept as `_invalid/`. The detached-section poller counted a
+missing `.rc` file as an ssh failure and aborted `soak` after 10 min.
+
+**State left:** connected to home 5 GHz, tuned gts9-balanced (PS off on AC), input_disable=0,
+Wi-Fi debug off. Profile autoconnect is as before (home yes, home-2g no). The debug captures
+`/var/tmp/gts9-wifi-debug/capture-20261206-*.log` (root-only, unredacted) are kept on the
+tablet for the fix agents.

@@ -1,0 +1,24 @@
+[Unit]
+Description=Log Wi-Fi connect failures and disconnects (redacted, journalctl -t gts9-wifi-event)
+Documentation=file:///usr/libexec/gts9-wifi-state
+After=systemd-journald.service
+Before=NetworkManager.service
+
+[Service]
+ExecStart=/usr/libexec/gts9-wifi-state --watch wlp1s0
+SyslogIdentifier=gts9-wifi-event
+Restart=always
+RestartSec=10
+StateDirectory=gts9-wifi-state
+StateDirectoryMode=0700
+Environment=GTS9_WIFI_SALT=/var/lib/gts9-wifi-state/salt
+Nice=10
+IOSchedulingClass=idle
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

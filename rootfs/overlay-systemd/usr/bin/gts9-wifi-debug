@@ -1,0 +1,109 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# gts9-wifi-debug on [MINUTES] | off | status
+#
+# Temporarily raise Wi-Fi logging for a test run:
+#   - wpa_supplicant DebugLevel=debug + timestamps (over D-Bus: Fedora's
+#     wpa_supplicant runs without a control socket, so "wpa_cli log_level"
+#     is used only when one exists),
+#   - NetworkManager logging WIFI:TRACE and SUPPLICANT:TRACE (the other
+#     domains keep their level),
+#   - a capture of wpa_supplicant/NetworkManager/kernel/gts9-wifi-* lines to
+#     /var/tmp/gts9-wifi-debug/capture-<time>.log (root-only, max 200 MB),
+#     because the journal is capped at 64 MB and debug output would
+#     otherwise vacuum older boots (docs/porting-log.md, Session 31).
+# "on" arms a timer that runs "off" after MINUTES (default 30).  "off"
+# restores the exact previous levels.  The capture contains SSIDs and
+# BSSIDs: redact it before copying it anywhere (keys are never logged:
+# DebugShowKeys stays off).
+set -eu
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+
+IFACE=${GTS9_WLAN:-wlp1s0}
+RUN=/run/gts9-wifi-debug
+CAPDIR=/var/tmp/gts9-wifi-debug
+WPA=(fi.w1.wpa_supplicant1 /fi/w1/wpa_supplicant1 fi.w1.wpa_supplicant1)
+
+wpa_get() { busctl get-property "${WPA[@]}" "$1" 2>/dev/null | awk '{ gsub(/"/, "", $2); print $2 }'; }
+nm_level() { nmcli -g LEVEL general logging 2>/dev/null; }
+nm_domains() { nmcli -g DOMAINS general logging 2>/dev/null | sed 's/\\:/:/g'; }
+
+status() {
+	echo "wpa_supplicant DebugLevel=$(wpa_get DebugLevel) DebugTimestamp=$(wpa_get DebugTimestamp) DebugShowKeys=$(wpa_get DebugShowKeys)"
+	echo "NetworkManager logging: level=$(nm_level) domains=$(nm_domains)"
+	if systemctl is-active -q gts9-wifi-debug-capture.service; then
+		echo "capture: active -> $(cat "$RUN/capture" 2>/dev/null)"
+	else
+		echo "capture: inactive"
+	fi
+	systemctl list-timers --no-legend gts9-wifi-debug-off.timer 2>/dev/null | sed 's/^/auto-off: /'
+	journalctl --disk-usage 2>/dev/null
+}
+
+on() {
+	local min=${1:-30} doms cap
+	case $min in '' | *[!0-9]*) echo "MINUTES must be a number" >&2; exit 2 ;; esac
+	mkdir -p "$RUN" && chmod 700 "$RUN"
+	if [ ! -f "$RUN/saved" ]; then
+		{
+			echo "wpa_level=$(wpa_get DebugLevel)"
+			echo "wpa_ts=$(wpa_get DebugTimestamp)"
+			echo "nm_level=$(nm_level)"
+			echo "nm_domains=$(nm_domains)"
+		} >"$RUN/saved"
+	fi
+	busctl set-property "${WPA[@]}" DebugTimestamp b true
+	busctl set-property "${WPA[@]}" DebugLevel s debug
+	if [ -S "/run/wpa_supplicant/$IFACE" ]; then
+		wpa_cli -i "$IFACE" log_level DEBUG >/dev/null 2>&1 || true
+	fi
+	# Same domain list, WIFI and SUPPLICANT at TRACE.
+	doms=$(sed -n 's/^nm_domains=//p' "$RUN/saved" | tr ',' '\n' |
+		grep -vE '^(WIFI|SUPPLICANT)(:|$)' | paste -sd, -)
+	nmcli general logging level "$(sed -n 's/^nm_level=//p' "$RUN/saved")" \
+		domains "${doms:+$doms,}WIFI:TRACE,SUPPLICANT:TRACE"
+	if ! systemctl is-active -q gts9-wifi-debug-capture.service; then
+		mkdir -p "$CAPDIR" && chmod 0700 "$CAPDIR"
+		cap=$CAPDIR/capture-$(date +%Y%m%d-%H%M%S).log
+		echo "$cap" >"$RUN/capture"
+		systemd-run --quiet --unit=gts9-wifi-debug-capture --property=UMask=0077 \
+			/bin/sh -c "journalctl -f -n 0 -o short-precise SYSLOG_IDENTIFIER=wpa_supplicant SYSLOG_IDENTIFIER=NetworkManager SYSLOG_IDENTIFIER=gts9-wifi-event SYSLOG_IDENTIFIER=gts9-wifi-state + _TRANSPORT=kernel | head -c 200000000 > $cap"
+	fi
+	systemctl stop gts9-wifi-debug-off.timer >/dev/null 2>&1 || true
+	systemd-run --quiet --unit=gts9-wifi-debug-off --on-active="${min}m" /usr/bin/gts9-wifi-debug off
+	echo "Wi-Fi debug logging ON for $min min (gts9-wifi-debug off to stop early)"
+	status
+}
+
+off() {
+	local lvl doms ts
+	systemctl stop gts9-wifi-debug-off.timer >/dev/null 2>&1 || true
+	if [ -f "$RUN/saved" ]; then
+		lvl=$(sed -n 's/^wpa_level=//p' "$RUN/saved")
+		ts=$(sed -n 's/^wpa_ts=//p' "$RUN/saved")
+		busctl set-property "${WPA[@]}" DebugLevel s "${lvl:-info}" || true
+		busctl set-property "${WPA[@]}" DebugTimestamp b "${ts:-false}" || true
+		if [ -S "/run/wpa_supplicant/$IFACE" ]; then
+			wpa_cli -i "$IFACE" log_level "$(echo "${lvl:-info}" | tr '[:lower:]' '[:upper:]')" >/dev/null 2>&1 || true
+		fi
+		doms=$(sed -n 's/^nm_domains=//p' "$RUN/saved")
+		nmcli general logging level "$(sed -n 's/^nm_level=//p' "$RUN/saved")" \
+			${doms:+domains "$doms"} || true
+		rm -f "$RUN/saved"
+	else
+		echo "no saved state (already off?); setting wpa_supplicant to info"
+		busctl set-property "${WPA[@]}" DebugLevel s info || true
+	fi
+	systemctl stop gts9-wifi-debug-capture.service >/dev/null 2>&1 || true
+	[ -f "$RUN/capture" ] && echo "capture kept: $(cat "$RUN/capture") (contains SSIDs/BSSIDs; redact before sharing)"
+	echo "Wi-Fi debug logging OFF"
+	status
+}
+
+case ${1:-status} in
+on) on "${2:-30}" ;;
+off) off ;;
+status) status ;;
+*) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
+esac

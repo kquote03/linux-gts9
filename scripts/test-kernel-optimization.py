@@ -49,5 +49,23 @@ class ConfigTests(unittest.TestCase):
             self.assertNotIn('LTO_CLANG', out.read_text())
 
 
+    def test_opt11_profile_differs_from_opt10_only_in_release(self):
+        import subprocess
+        import sys
+        src = str(ROOT / 'kernel/config/config-x716-optimized.fragment')
+        with tempfile.TemporaryDirectory() as tmp:
+            outs = {}
+            for profile in ('opt10', 'opt11'):
+                outs[profile] = Path(tmp) / f'{profile}.fragment'
+                subprocess.run([sys.executable, str(ROOT / 'scripts/kernel-optimization-profile.py'), profile,
+                                src, str(outs[profile])], check=True)
+            ten, eleven = verify.parse(outs['opt10']), verify.parse(outs['opt11'])
+            self.assertEqual(eleven['CONFIG_LOCALVERSION'], '"-x716-opt-11"')
+            self.assertEqual({k: v for k, v in ten.items() if k != 'CONFIG_LOCALVERSION'},
+                             {k: v for k, v in eleven.items() if k != 'CONFIG_LOCALVERSION'})
+        script = (ROOT / 'scripts/build-mainline-kernel.sh').read_text()
+        self.assertIn('opt10|opt11) KCFLAGS="${KCFLAGS:+$KCFLAGS }-mtune=cortex-a715"', script)
+
+
 if __name__ == '__main__':
     unittest.main()
